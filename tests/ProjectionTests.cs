@@ -1,0 +1,28 @@
+using System;
+namespace EarTap {
+    static class ProjectionTests {
+        static void Expect(bool condition,string message) { if(!condition) throw new Exception(message); }
+        static int Main() {
+            var tracker=new ProjectionTracker(); bool enabled;
+            Expect(!tracker.Observe(ProjectionMode.Extend,out enabled),"First sample must not apply");
+            Expect(tracker.Observe(ProjectionMode.Extend,out enabled)&&!enabled,"Extend off");
+            Expect(!tracker.Observe(ProjectionMode.Extend,out enabled),"Manual override must survive same mode");
+            Expect(!tracker.Observe(ProjectionMode.SecondOnly,out enabled),"Debounce");
+            Expect(!tracker.Observe(ProjectionMode.Unknown,out enabled),"Unknown must not apply");
+            Expect(!tracker.Observe(ProjectionMode.SecondOnly,out enabled),"Unknown resets candidate");
+            Expect(tracker.Observe(ProjectionMode.SecondOnly,out enabled)&&enabled,"Second only on");
+            Expect(!tracker.Observe(ProjectionMode.Unknown,out enabled),"Unknown must not turn off");
+            Expect(!tracker.Observe(ProjectionMode.SecondOnly,out enabled),"Same mode after unknown");
+            Expect(!tracker.Observe(ProjectionMode.SecondOnly,out enabled),"Override survives unknown");
+            Expect(!tracker.Observe(ProjectionMode.PcOnly,out enabled),"Debounce PC");
+            Expect(tracker.Observe(ProjectionMode.PcOnly,out enabled)&&!enabled,"PC off");
+            Expect(!tracker.Observe(ProjectionMode.Duplicate,out enabled),"Debounce Duplicate");
+            Expect(tracker.Observe(ProjectionMode.Duplicate,out enabled)&&!enabled,"Duplicate off");
+            tracker.Reset();
+            Expect(!tracker.Observe(ProjectionMode.Duplicate,out enabled),"Reapply debounce");
+            Expect(tracker.Observe(ProjectionMode.Duplicate,out enabled)&&!enabled,"Reapply off");
+            Console.WriteLine("Projection tracker tests passed.");
+            return 0;
+        }
+    }
+}

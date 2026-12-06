@@ -106,12 +106,77 @@ namespace EarTap {
             return actual;
         }
     }
+    // Read-only CCD database query: Windows' Win+P projection topology.
+    // No SetDisplayConfig, DDC/CI, monitor input commands or keyboard hooks.
+    enum ProjectionMode : uint { Unknown=0, PcOnly=1, Duplicate=2, Extend=4, SecondOnly=8 }
+    static class Projection {
+        const uint DatabaseCurrent=4;
+        const int InsufficientBuffer=122;
+        [DllImport("user32.dll")] static extern int GetDisplayConfigBufferSizes(uint flags,out uint paths,out uint modes);
+        [DllImport("user32.dll")] static extern int QueryDisplayConfig(uint flags,ref uint paths,IntPtr pathArray,ref uint modes,IntPtr modeArray,out uint topology);
+        public static ProjectionMode Read() {
+            for(int attempt=0;attempt<3;attempt++) {
+                uint paths,modes,topology;
+                int result=GetDisplayConfigBufferSizes(DatabaseCurrent,out paths,out modes);
+                if(result!=0 || paths==0 || modes==0 || paths>4096 || modes>8192) return ProjectionMode.Unknown;
+                // The arrays are never interpreted. Allocate a generous 128 bytes per native
+                // entry (DISPLAYCONFIG_PATH_INFO=72, DISPLAYCONFIG_MODE_INFO=64).
+                IntPtr pathArray=IntPtr.Zero,modeArray=IntPtr.Zero;
+                try {
+                    pathArray=Marshal.AllocHGlobal(checked((int)paths*128));
+                    modeArray=Marshal.AllocHGlobal(checked((int)modes*128));
+                    result=QueryDisplayConfig(DatabaseCurrent,ref paths,pathArray,ref modes,modeArray,out topology);
+                    if(result==InsufficientBuffer) continue;
+                    if(result!=0 || paths==0) return ProjectionMode.Unknown;
+                    switch(topology) {
+                        case 1: return paths==1 ? ProjectionMode.PcOnly : ProjectionMode.Unknown;
+                        case 2: return paths>=2 ? ProjectionMode.Duplicate : ProjectionMode.Unknown;
+                        case 4: return paths>=2 ? ProjectionMode.Extend : ProjectionMode.Unknown;
+                        case 8: return paths==1 ? ProjectionMode.SecondOnly : ProjectionMode.Unknown;
+                        default: return ProjectionMode.Unknown;
+                    }
+                } finally {
+                    if(pathArray!=IntPtr.Zero) Marshal.FreeHGlobal(pathArray);
+                    if(modeArray!=IntPtr.Zero) Marshal.FreeHGlobal(modeArray);
+                }
+            }
+            return ProjectionMode.Unknown;
+        }
+        public static string Label(ProjectionMode mode) {
+            switch(mode) {
+                case ProjectionMode.PcOnly: return "PC screen only";
+                case ProjectionMode.Duplicate: return "Duplicate";
+                case ProjectionMode.Extend: return "Extend";
+                case ProjectionMode.SecondOnly: return "Second screen only";
+                default: return "Unknown / unavailable";
+            }
+        }
+    }
+    // Debounce two consecutive valid samples. Unknown readings never change audio
+    // or invalidate a manual override for the most recently handled mode.
+    sealed class ProjectionTracker {
+        ProjectionMode candidate,handled;
+        int count;
+        public void Reset() { candidate=handled=ProjectionMode.Unknown; count=0; }
+        public bool Observe(ProjectionMode mode,out bool enabled) {
+            enabled=false;
+            if(mode==ProjectionMode.Unknown) { candidate=mode; count=0; return false; }
+            if(candidate!=mode) { candidate=mode; count=1; return false; }
+            if(count<2) count++;
+            if(count<2 || handled==mode) return false;
+            handled=mode; enabled=mode==ProjectionMode.SecondOnly; return true;
+        }
+    }
     sealed class Tray : ApplicationContext {
         const string SettingsKey=@"Software\EarTap";
         const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
         readonly NotifyIcon tray;
         readonly ContextMenuStrip menu;
-        readonly ToolStripMenuItem status, toggle, on, off, inputs, startup;
+        readonly ToolStripMenuItem status, toggle, on, off, inputs, startup, autoSwitch, projectionStatus;
+        readonly ProjectionTracker projectionTracker=new ProjectionTracker();
+        bool autoEnabled;
+        string autoResult="";
+        int ticks;
         readonly System.Windows.Forms.Timer timer;
         readonly Icon green, gray, amber;
         string selectedId="", selectedName="";
@@ -138,6 +203,7 @@ namespace EarTap {
         public Tray() {
             using(var k=Registry.CurrentUser.OpenSubKey(SettingsKey)) if(k!=null) {
                 selectedId=(string)k.GetValue("InputId",""); selectedName=(string)k.GetValue("InputName","");
+                autoEnabled=Object.Equals(k.GetValue("AutoSwitch",0),1);
             }
             green=MakeIcon(Color.FromArgb(77,230,154),true,false);
             gray=MakeIcon(Color.FromArgb(180,190,202),false,false);
@@ -149,13 +215,48 @@ namespace EarTap {
             off=new ToolStripMenuItem("Monitoring OFF",null,delegate { Change(false); });
             inputs=new ToolStripMenuItem("Select recording input");
             startup=new ToolStripMenuItem("Start with Windows",null,delegate { ChangeStartup(); });
-            menu.Items.AddRange(new ToolStripItem[]{status,new ToolStripSeparator(),toggle,on,off,new ToolStripSeparator(),inputs,new ToolStripMenuItem("Refresh inputs",null,delegate { Populate(); RefreshState(); }),new ToolStripMenuItem("Windows recording settings",null,delegate { try { Process.Start("control.exe","mmsys.cpl,,1"); } catch(Exception ex) { Error(ex); } }),new ToolStripSeparator(),startup,new ToolStripMenuItem("Exit",null,delegate { ExitThread(); })});
-            menu.Opening+=delegate { Populate(); RefreshState(); UpdateStartup(); };
+            autoSwitch=new ToolStripMenuItem("AutoSwitch (Win+P)",null,delegate { ToggleAutoSwitch(); }) { Checked=autoEnabled };
+            projectionStatus=new ToolStripMenuItem("Projection: checking...") { Enabled=false };
+            menu.Items.AddRange(new ToolStripItem[]{status,new ToolStripSeparator(),toggle,on,off,new ToolStripSeparator(),inputs,new ToolStripMenuItem("Refresh inputs",null,delegate { Populate(); RefreshState(); }),new ToolStripMenuItem("Windows recording settings",null,delegate { try { Process.Start("control.exe","mmsys.cpl,,1"); } catch(Exception ex) { Error(ex); } }),new ToolStripSeparator(),autoSwitch,projectionStatus,new ToolStripMenuItem("Reapply automatic rule",null,delegate { if(autoEnabled) { projectionTracker.Reset(); autoResult="Waiting for stable projection"; } }),new ToolStripSeparator(),startup,new ToolStripMenuItem("Exit",null,delegate { ExitThread(); })});
+            menu.Opening+=delegate { Populate(); RefreshState(); UpdateStartup(); UpdateProjectionStatus(SafeProjection()); };
             tray=new NotifyIcon { Icon=amber, Text="EarTap - select an input", ContextMenuStrip=menu, Visible=true };
             tray.MouseClick+=delegate(object sender,MouseEventArgs args) { if(args.Button==MouseButtons.Left) { if(String.IsNullOrEmpty(selectedId)) ShowHint(); else Change(null); } };
-            timer=new System.Windows.Forms.Timer { Interval=5000 }; timer.Tick+=delegate { RefreshState(); }; timer.Start();
-            Populate(); RefreshState();
+            timer=new System.Windows.Forms.Timer { Interval=1000 }; timer.Tick+=delegate { if(++ticks%5==0) RefreshState(); PollProjection(); }; timer.Start();
+            Populate(); RefreshState(); UpdateProjectionStatus(SafeProjection());
             if(String.IsNullOrEmpty(selectedId)) ShowHint();
+        }
+        ProjectionMode SafeProjection() {
+            try { return Projection.Read(); } catch { return ProjectionMode.Unknown; }
+        }
+        void UpdateProjectionStatus(ProjectionMode mode) {
+            projectionStatus.Text="Projection: "+Projection.Label(mode)+(String.IsNullOrEmpty(autoResult) ? "" : " | "+autoResult);
+        }
+        void ToggleAutoSwitch() {
+            bool next=!autoEnabled;
+            try {
+                using(var k=Registry.CurrentUser.CreateSubKey(SettingsKey)) k.SetValue("AutoSwitch",next?1:0,RegistryValueKind.DWord);
+                autoEnabled=next; autoSwitch.Checked=next;
+                projectionTracker.Reset(); autoResult=next ? "Waiting for stable projection" : "";
+                UpdateProjectionStatus(SafeProjection());
+            } catch(Exception ex) { Error(ex); }
+        }
+        void PollProjection() {
+            if(!autoEnabled) return;
+            ProjectionMode mode=SafeProjection();
+            if(String.IsNullOrEmpty(selectedId)) { autoResult="Select an input"; UpdateProjectionStatus(mode); return; }
+            bool desired;
+            if(projectionTracker.Observe(mode,out desired)) {
+                try {
+                    bool before=Audio.Read(selectedId);
+                    current=before==desired ? before : Audio.Set(selectedId,desired);
+                    RenderState();
+                    autoResult=desired ? "Auto ON" : "Auto OFF";
+                } catch(Exception ex) {
+                    RefreshState(); autoResult="Auto failed; use Reapply";
+                    tray.ShowBalloonTip(4500,"EarTap AutoSwitch",ex.Message,ToolTipIcon.Warning);
+                }
+            }
+            UpdateProjectionStatus(mode);
         }
         void ShowHint() { tray.ShowBalloonTip(4000,"EarTap","Right-click this icon, then Select recording input. Choose your console's Line In.",ToolTipIcon.Info); }
         void Populate() {
@@ -172,6 +273,7 @@ namespace EarTap {
             } catch(Exception ex) { inputs.DropDownItems.Add(new ToolStripMenuItem("Could not list inputs: "+ex.Message) { Enabled=false }); }
         }
         void Select(Endpoint endpoint) {
+            if(selectedId!=endpoint.Id) { projectionTracker.Reset(); autoResult=""; }
             selectedId=endpoint.Id; selectedName=endpoint.Name;
             try { using(var k=Registry.CurrentUser.CreateSubKey(SettingsKey)) { k.SetValue("InputId",selectedId); k.SetValue("InputName",selectedName); } } catch(Exception ex) { Error(ex); }
             RefreshState();
@@ -198,6 +300,7 @@ namespace EarTap {
                 bool before=Audio.Read(selectedId); bool target=desired ?? !before;
                 current=before==target ? before : Audio.Set(selectedId,target);
                 RenderState();
+                if(autoEnabled) { autoResult="Manual override until next mode change"; UpdateProjectionStatus(SafeProjection()); }
             } catch(Exception ex) { RefreshState(); Error(ex); }
         }
         void Error(Exception ex) { MessageBox.Show(ex.Message+"\n\nNo monitoring change is assumed unless Windows confirms it. You can check the input in Windows recording settings.","EarTap",MessageBoxButtons.OK,MessageBoxIcon.Warning); }

@@ -14,3 +14,15 @@ The project owner reported the original MonitorSwitch prototype works on their s
 - Exit and uninstall; verify shortcut, executable and startup entry are removed, and the monitoring setting stays unchanged.
 
 Report Windows version, architecture, sound card and driver, and which checks passed. Avoid disclosing endpoint identifiers.
+
+## AutoSwitch smoke test (1.1)
+
+- With AutoSwitch off, switch between all four Win+P modes; audio monitoring must not change automatically.
+- With two screens in Extend, select a working line-in and enable AutoSwitch. Within about two seconds, monitoring should be off and the menu should show Extend.
+- Win+P → Second screen only: monitoring should turn on. Verify audio and the actual Listen checkbox.
+- Return to Extend: monitoring should turn off. Repeat several times and also test PC screen only and Duplicate.
+- Manually toggle after the mode settles. Wait at least five seconds; the override must remain until a different valid projection mode settles or Reapply is selected.
+- Disconnect a monitor or test a temporary/unsupported topology; unknown readings must not change monitoring. Check reported mode against Win+P. Reconnect and test again.
+- Disconnect the selected audio input; verify automatic failure is reported without a recurring dialog. Reconnect and use Reapply.
+- Restart with AutoSwitch enabled, confirm the rule applies to the initial stable mode. Disable it, restart, and confirm manual-only behavior.
+- Run `Test.cmd` for the pure projection tracker checks. The tests do not exercise the native display APIs or audio device.
