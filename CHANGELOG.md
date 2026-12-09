@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0 — 2026-12-09
+
+- Left-click opens a compact selected-input volume flyout with a live slider and monitoring button.
+- Middle-click preserves quick monitoring toggle; right-click adds Input volume.
+- Reads and writes the selected capture endpoint via documented Core Audio endpoint volume APIs, without changing playback volume or capture mute.
+- AutoSwitch and stored input preferences preserved; volume is independent of projection changes.
+- Flyout closes on focus loss or Escape; unsupported endpoints show an unavailable state.
+- Windows runtime verification of the new controls is pending.
+
 ## 1.1.0 — 2026-12-06
 
 - Opt-in Win+P AutoSwitch: Second screen only enables monitoring; PC screen only, Duplicate and Extend disable it.

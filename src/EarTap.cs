@@ -48,6 +48,17 @@ namespace EarTap {
         [PreserveSig] int SetValue(ref PropertyKey key, ref PropVariant value);
         [PreserveSig] int Commit();
     }
+    // IAudioEndpointVolume vtable in native order, through GetMasterVolumeLevelScalar.
+    [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IEndpointVolume {
+        [PreserveSig] int RegisterControlChangeNotify(IntPtr callback);
+        [PreserveSig] int UnregisterControlChangeNotify(IntPtr callback);
+        [PreserveSig] int GetChannelCount(out uint count);
+        [PreserveSig] int SetMasterVolumeLevel(float level, IntPtr context);
+        [PreserveSig] int SetMasterVolumeLevelScalar(float level, IntPtr context);
+        [PreserveSig] int GetMasterVolumeLevel(out float level);
+        [PreserveSig] int GetMasterVolumeLevelScalar(out float level);
+    }
     sealed class Endpoint {
         public string Id, Name;
         public Endpoint(string id, string name) { Id=id; Name=name; }
@@ -85,6 +96,31 @@ namespace EarTap {
                 if(state!=1) throw new InvalidOperationException("The selected input is not active. Reconnect it or select another input.");
                 Check(d.OpenPropertyStore(access,out s)); return action(s);
             } finally { Release(s); Release(d); Release(e); }
+        }
+        static T WithVolume<T>(string id, Func<IEndpointVolume,T> action) {
+            IDeviceEnumerator e=null; IDevice d=null; object volume=null;
+            try {
+                e=Open(); Check(e.GetDevice(id,out d)); uint state; Check(d.GetState(out state));
+                if(state!=1) throw new InvalidOperationException("The selected input is not active.");
+                Guid iid=typeof(IEndpointVolume).GUID;
+                Check(d.Activate(ref iid,23,IntPtr.Zero,out volume)); // CLSCTX_ALL
+                return action((IEndpointVolume)volume);
+            } finally { Release(volume); Release(d); Release(e); }
+        }
+        static int VolumePercent(IEndpointVolume v) {
+            float level; Check(v.GetMasterVolumeLevelScalar(out level));
+            if(Single.IsNaN(level) || Single.IsInfinity(level)) throw new InvalidOperationException("Invalid input volume returned by Windows.");
+            return Math.Max(0,Math.Min(100,(int)Math.Round(level*100)));
+        }
+        public static int ReadVolume(string id) {
+            return WithVolume<int>(id,VolumePercent);
+        }
+        public static int SetVolume(string id,int percent) {
+            if(percent<0 || percent>100) throw new ArgumentOutOfRangeException("percent");
+            return WithVolume<int>(id,delegate(IEndpointVolume v) {
+                Check(v.SetMasterVolumeLevelScalar(percent/100f,IntPtr.Zero));
+                return VolumePercent(v);
+            });
         }
         public static bool Read(string id) {
             return WithStore<bool>(id,0,delegate(IPropertyStore s) {
@@ -167,6 +203,101 @@ namespace EarTap {
             handled=mode; enabled=mode==ProjectionMode.SecondOnly; return true;
         }
     }
+    // Small, transient flyout. It never changes the default endpoint, capture mute,
+    // or the Listen setting unless the user explicitly presses the monitoring button.
+    sealed class VolumeFlyout : Form {
+        readonly string endpointId;
+        readonly TrackBar slider;
+        readonly Label level, hint;
+        readonly Button monitoring;
+        readonly Action toggleMonitoring;
+        readonly Func<bool?> readMonitoring;
+        readonly System.Windows.Forms.Timer refresh;
+        bool syncing;
+        int? lastRequested;
+        int? lastActual;
+        string volumeError="";
+        public VolumeFlyout(string id,string name,Action toggle,Func<bool?> read) {
+            endpointId=id; toggleMonitoring=toggle; readMonitoring=read;
+            Text="EarTap - Input volume";
+            FormBorderStyle=FormBorderStyle.FixedToolWindow;
+            ShowInTaskbar=false; TopMost=true; StartPosition=FormStartPosition.Manual;
+            AutoScaleMode=AutoScaleMode.Dpi; AutoScaleDimensions=new SizeF(96f,96f);
+            ClientSize=new Size(330,176);
+            var heading=new Label { Text="Input volume",Location=new Point(14,10),Size=new Size(300,23),Font=new Font(SystemFonts.MessageBoxFont,FontStyle.Bold) };
+            var device=new Label { Text=name,Location=new Point(14,34),Size=new Size(300,22),AutoEllipsis=true };
+            slider=new TrackBar { Minimum=0,Maximum=100,TickStyle=TickStyle.None,SmallChange=1,LargeChange=10,AutoSize=false,Location=new Point(8,62),Size=new Size(256,32),Enabled=false,AccessibleName="Selected recording input volume" };
+            level=new Label { Text="--",Location=new Point(266,66),Size=new Size(52,22),TextAlign=ContentAlignment.MiddleRight };
+            monitoring=new Button { Text="Monitoring",Location=new Point(14,104),Size=new Size(302,30),Enabled=false };
+            hint=new Label { Text="Recording input only",Location=new Point(14,140),Size=new Size(302,31),AutoEllipsis=true,ForeColor=SystemColors.GrayText };
+            Controls.AddRange(new Control[]{heading,device,slider,level,monitoring,hint});
+            slider.ValueChanged+=delegate { ChangeVolume(); };
+            slider.MouseUp+=delegate { lastRequested=null; RefreshVolume(); };
+            monitoring.Click+=delegate { toggleMonitoring(); RefreshMonitoring(); };
+            KeyPreview=true; KeyDown+=delegate(object sender,KeyEventArgs e) { if(e.KeyCode==Keys.Escape) { e.Handled=true; Close(); } };
+            Deactivate+=delegate { Close(); };
+            refresh=new System.Windows.Forms.Timer { Interval=750 };
+            refresh.Tick+=delegate { if(!slider.Capture && (Control.MouseButtons&MouseButtons.Left)==0) RefreshVolume(); RefreshMonitoring(); };
+            Shown+=delegate { RefreshVolume(); RefreshMonitoring(); refresh.Start(); };
+            FormClosed+=delegate { refresh.Stop(); refresh.Dispose(); };
+        }
+        public void ShowNear(Point cursor) {
+            Rectangle area=Screen.FromPoint(cursor).WorkingArea;
+            // Scale the form for the screen before final clamping.
+            Location=cursor;
+            Show();
+            if(IsDisposed) return;
+            area=Screen.FromPoint(cursor).WorkingArea;
+            int x=Math.Max(area.Left,Math.Min(cursor.X-Width/2,area.Right-Width));
+            int y=cursor.Y-Height-12;
+            if(y<area.Top) y=cursor.Y+12;
+            y=Math.Max(area.Top,Math.Min(y,area.Bottom-Height));
+            Location=new Point(x,y);
+            Activate();
+        }
+        void ShowActual(int actual,bool moveThumb) {
+            lastActual=actual; syncing=true;
+            try {
+                if(moveThumb) slider.Value=actual;
+                level.Text=actual.ToString()+"%"; slider.Enabled=true;
+            } finally { syncing=false; }
+        }
+        void RefreshVolume() {
+            try {
+                int actual=Audio.ReadVolume(endpointId);
+                if(lastActual!=actual || !slider.Enabled || slider.Value!=actual) ShowActual(actual,true);
+                else level.Text=actual.ToString()+"%";
+                lastRequested=null; volumeError="";
+            } catch {
+                lastActual=null; lastRequested=null; slider.Enabled=false; level.Text="--";
+                volumeError="Input volume unavailable";
+            }
+            UpdateHint();
+        }
+        void ChangeVolume() {
+            if(syncing || !slider.Enabled) return;
+            int requested=slider.Value;
+            if(lastRequested==requested) return;
+            try {
+                int actual=Audio.SetVolume(endpointId,requested);
+                lastRequested=requested;
+                ShowActual(actual,false);
+                volumeError="";
+            } catch {
+                lastRequested=null; lastActual=null; slider.Enabled=false; level.Text="--";
+                volumeError="Could not set input volume";
+            }
+            UpdateHint();
+        }
+        void UpdateHint() {
+            hint.Text=String.IsNullOrEmpty(volumeError) ? "Recording input only (not PC output)" : volumeError;
+        }
+        void RefreshMonitoring() {
+            bool? state=readMonitoring();
+            monitoring.Enabled=state.HasValue;
+            monitoring.Text=state.HasValue ? (state.Value ? "Monitoring ON - turn off" : "Monitoring OFF - turn on") : "Monitoring unavailable";
+        }
+    }
     sealed class Tray : ApplicationContext {
         const string SettingsKey=@"Software\EarTap";
         const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -181,6 +312,7 @@ namespace EarTap {
         readonly Icon green, gray, amber;
         string selectedId="", selectedName="";
         bool? current;
+        VolumeFlyout flyout;
         [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr handle);
         static Icon MakeIcon(Color color,bool enabled,bool unknown) {
             using(var b=new Bitmap(32,32)) {
@@ -217,13 +349,26 @@ namespace EarTap {
             startup=new ToolStripMenuItem("Start with Windows",null,delegate { ChangeStartup(); });
             autoSwitch=new ToolStripMenuItem("AutoSwitch (Win+P)",null,delegate { ToggleAutoSwitch(); }) { Checked=autoEnabled };
             projectionStatus=new ToolStripMenuItem("Projection: checking...") { Enabled=false };
-            menu.Items.AddRange(new ToolStripItem[]{status,new ToolStripSeparator(),toggle,on,off,new ToolStripSeparator(),inputs,new ToolStripMenuItem("Refresh inputs",null,delegate { Populate(); RefreshState(); }),new ToolStripMenuItem("Windows recording settings",null,delegate { try { Process.Start("control.exe","mmsys.cpl,,1"); } catch(Exception ex) { Error(ex); } }),new ToolStripSeparator(),autoSwitch,projectionStatus,new ToolStripMenuItem("Reapply automatic rule",null,delegate { if(autoEnabled) { projectionTracker.Reset(); autoResult="Waiting for stable projection"; } }),new ToolStripSeparator(),startup,new ToolStripMenuItem("Exit",null,delegate { ExitThread(); })});
+            menu.Items.AddRange(new ToolStripItem[]{status,new ToolStripSeparator(),new ToolStripMenuItem("Input volume...",null,delegate { ShowVolume(); }),toggle,on,off,new ToolStripSeparator(),inputs,new ToolStripMenuItem("Refresh inputs",null,delegate { Populate(); RefreshState(); }),new ToolStripMenuItem("Windows recording settings",null,delegate { try { Process.Start("control.exe","mmsys.cpl,,1"); } catch(Exception ex) { Error(ex); } }),new ToolStripSeparator(),autoSwitch,projectionStatus,new ToolStripMenuItem("Reapply automatic rule",null,delegate { if(autoEnabled) { projectionTracker.Reset(); autoResult="Waiting for stable projection"; } }),new ToolStripSeparator(),startup,new ToolStripMenuItem("Exit",null,delegate { ExitThread(); })});
             menu.Opening+=delegate { Populate(); RefreshState(); UpdateStartup(); UpdateProjectionStatus(SafeProjection()); };
             tray=new NotifyIcon { Icon=amber, Text="EarTap - select an input", ContextMenuStrip=menu, Visible=true };
-            tray.MouseClick+=delegate(object sender,MouseEventArgs args) { if(args.Button==MouseButtons.Left) { if(String.IsNullOrEmpty(selectedId)) ShowHint(); else Change(null); } };
+            tray.MouseClick+=delegate(object sender,MouseEventArgs args) { if(args.Button==MouseButtons.Left) ShowVolume(); else if(args.Button==MouseButtons.Middle) Change(null); };
             timer=new System.Windows.Forms.Timer { Interval=1000 }; timer.Tick+=delegate { if(++ticks%5==0) RefreshState(); PollProjection(); }; timer.Start();
             Populate(); RefreshState(); UpdateProjectionStatus(SafeProjection());
             if(String.IsNullOrEmpty(selectedId)) ShowHint();
+        }
+        void CloseVolume() {
+            if(flyout!=null && !flyout.IsDisposed) flyout.Close();
+            flyout=null;
+        }
+        void ShowVolume() {
+            if(String.IsNullOrEmpty(selectedId)) { ShowHint(); return; }
+            if(flyout!=null && !flyout.IsDisposed) { flyout.Activate(); return; }
+            RefreshState();
+            var popup=new VolumeFlyout(selectedId,selectedName,delegate { Change(null); },delegate { return current; });
+            flyout=popup;
+            popup.FormClosed+=delegate { if(flyout==popup) flyout=null; };
+            popup.ShowNear(Cursor.Position);
         }
         ProjectionMode SafeProjection() {
             try { return Projection.Read(); } catch { return ProjectionMode.Unknown; }
@@ -273,7 +418,7 @@ namespace EarTap {
             } catch(Exception ex) { inputs.DropDownItems.Add(new ToolStripMenuItem("Could not list inputs: "+ex.Message) { Enabled=false }); }
         }
         void Select(Endpoint endpoint) {
-            if(selectedId!=endpoint.Id) { projectionTracker.Reset(); autoResult=""; }
+            if(selectedId!=endpoint.Id) { CloseVolume(); projectionTracker.Reset(); autoResult=""; }
             selectedId=endpoint.Id; selectedName=endpoint.Name;
             try { using(var k=Registry.CurrentUser.CreateSubKey(SettingsKey)) { k.SetValue("InputId",selectedId); k.SetValue("InputName",selectedName); } } catch(Exception ex) { Error(ex); }
             RefreshState();
@@ -310,7 +455,7 @@ namespace EarTap {
         void ChangeStartup() {
             try { UpdateStartup(); using(var key=Registry.CurrentUser.CreateSubKey(RunKey)) { if(startup.Checked) key.DeleteValue("EarTap",false); else key.SetValue("EarTap","\""+Application.ExecutablePath+"\""); } UpdateStartup(); } catch(Exception ex) { Error(ex); }
         }
-        protected override void ExitThreadCore() { timer.Stop(); timer.Dispose(); tray.Visible=false; tray.Dispose(); menu.Dispose(); green.Dispose(); gray.Dispose(); amber.Dispose(); base.ExitThreadCore(); }
+        protected override void ExitThreadCore() { CloseVolume(); timer.Stop(); timer.Dispose(); tray.Visible=false; tray.Dispose(); menu.Dispose(); green.Dispose(); gray.Dispose(); amber.Dispose(); base.ExitThreadCore(); }
     }
     static class Program {
         [STAThread] static void Main() {

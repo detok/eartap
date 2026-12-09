@@ -2,7 +2,7 @@
 
 **Your inputs. One click.**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-blue) ![Version](https://img.shields.io/badge/version-1.1.0-blue)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-blue) ![Version](https://img.shields.io/badge/version-1.2.0-blue)
 
 A lightweight Windows system tray utility for toggling audio input monitoring without interrupting normal system audio.
 
@@ -12,7 +12,8 @@ Switching your monitor between your PC and game console? If the monitor's audio 
 
 ## Features
 
-- Left-click to toggle monitoring immediately.
+- Left-click for a compact input-volume flyout with a live 0–100% slider and monitoring toggle.
+- Middle-click to toggle monitoring immediately.
 - Right-click for explicit on/off controls and input selection.
 - Select an active recording input; EarTap remembers it.
 - Optional startup with Windows.
@@ -26,11 +27,19 @@ Switching your monitor between your PC and game console? If the monitor's audio 
 2. Double-click `Install.cmd` to build and install EarTap.
 3. Locate the headphone icon in your notification area (check the hidden-icons arrow).
 4. Right-click → **Select recording input** → choose your line-in.
-5. Left-click to toggle monitoring. Enable **Start with Windows** if desired.
+5. Left-click to adjust the selected input volume or toggle monitoring in the flyout. Middle-click for the original quick toggle. Enable **Start with Windows** if desired.
 
 Target: Windows 10/11 with the built-in .NET Framework 4.x C# compiler. No administrator privileges are requested. Review downloaded scripts before running them.
 
 If you used the original MonitorSwitch prototype, exit it and run its original Uninstall.cmd before installing EarTap. Select your input again in EarTap.
+
+## Input volume
+
+Left-click the EarTap icon (or choose **Input volume...** in the right-click menu) to open a compact flyout near the tray. It reads the selected recording endpoint's current Windows level and adjusts it live as you drag the slider. The percentage reflects the value Windows reports, including any rounding imposed by the driver. Click elsewhere or press Escape to close. The monitoring button and middle-click retain manual control.
+
+This changes the actual recording-device level, not the PC speaker volume, not a separate software mixer, and not the hardware microphone boost. Other applications using that input may also be affected. Volume changes never automatically turn monitoring on or off and AutoSwitch never changes the volume. The level is managed by Windows rather than stored separately by EarTap.
+
+The volume feature uses [IAudioEndpointVolume](https://learn.microsoft.com/en-us/windows/win32/api/endpointvolume/nn-endpointvolume-iaudioendpointvolume), a documented Windows Core Audio interface. Unsupported or disconnected devices show an unavailable status. Windows runtime verification of the new flyout is pending.
 
 ## AutoSwitch (Win+P)
 
@@ -43,7 +52,7 @@ For a dual-monitor PC where the primary monitor is also used for a console:
 
 EarTap reads Windows' projection topology; it does not switch the monitor's HDMI/DisplayPort input, change the Windows display layout, or change your default audio output. AutoSwitch is off by default and remembers your preference. It applies the rule after two consecutive one-second samples, including when first enabled or started. Unknown topology leaves audio unchanged. Manual changes remain in effect until the next detected projection mode change, once the initial automatic rule has settled. Use **Reapply automatic rule** to apply the current mode again or retry an error. The tray menu shows the detected projection mode.
 
-The rule follows the Windows projection mode, not the identity of a particular physical monitor. Some drivers or temporary display configurations may report an unexpected or unavailable topology; disable AutoSwitch and use manual control if so. See [Microsoft's QueryDisplayConfig documentation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-querydisplayconfig). This new feature requires a Windows runtime test.
+The rule follows the Windows projection mode, not the identity of a particular physical monitor. Some drivers or temporary display configurations may report an unexpected or unavailable topology; disable AutoSwitch and use manual control if so. See [Microsoft's QueryDisplayConfig documentation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-querydisplayconfig). The project owner reported AutoSwitch worked on their dual-monitor setup on December 6, 2026; other configurations may behave differently.
 
 ## Build from source
 
