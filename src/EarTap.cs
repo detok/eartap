@@ -341,7 +341,7 @@ namespace EarTap {
             using(var k=Registry.CurrentUser.OpenSubKey(SettingsKey)) if(k!=null) {
                 selectedId=(string)k.GetValue("InputId",""); selectedName=(string)k.GetValue("InputName","");
                 autoEnabled=Object.Equals(k.GetValue("AutoSwitch",0),1);
-                autoUpdates=Object.Equals(k.GetValue("AutoUpdates",0),1);
+                autoUpdates=Updater.Installed && Object.Equals(k.GetValue("AutoUpdates",0),1);
             }
             green=MakeIcon(Color.FromArgb(77,230,154),true,false);
             gray=MakeIcon(Color.FromArgb(180,190,202),false,false);
@@ -425,7 +425,7 @@ namespace EarTap {
                     if(manualUpdate) { OfferUpdate(); return; }
                 } else Updater.Discard(result);
             }
-            if(pendingUpdate!=null && autoUpdates && !manualUpdate && current==false && flyout==null && !menu.Visible) {
+            if(pendingUpdate!=null && autoUpdates && !manualUpdate && (current==false || String.IsNullOrEmpty(selectedId)) && flyout==null && !menu.Visible) {
                 updateStatus.Text="Installing update"; ApplyUpdate(); return;
             }
             if(autoUpdates && !checkingUpdate && pendingUpdate==null && DateTime.UtcNow>=nextUpdateCheck) CheckUpdates(false);
