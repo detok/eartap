@@ -37,3 +37,12 @@ Report Windows version, architecture, sound card and driver, and which checks pa
 - Select a different input and open the flyout; verify it reads and changes only the new endpoint.
 - Disconnect the selected input with the flyout open, verify no crash and a disabled slider, then reconnect and verify it recovers if the same endpoint ID remains.
 - Exit from the tray and verify the flyout and tray icon are removed. Restart and confirm selected input and AutoSwitch preferences persist.
+
+## Updater smoke test (1.3)
+
+- Install 1.3.0 from source and check for updates after a newer release exists. Verify the reported version and decline once; the app must continue working.
+- Accept the update and verify the executable version, selected input, startup preference, volume and AutoSwitch after restart.
+- Enable automatic updates, publish a newer release, and verify installation is deferred while monitoring is on. Switch monitoring off and close the flyout/menu; verify restart.
+- Disconnect the network during a check; the app must remain responsive and usable. Verify no update on an invalid checksum or mismatched assembly version in a test environment.
+- Test an intentionally failing candidate in an isolated test installation and verify rollback. Do not publish a deliberately broken release.
+- Verify portable builds do not replace themselves and that the update setting is off by default.

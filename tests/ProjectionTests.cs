@@ -21,7 +21,13 @@ namespace EarTap {
             tracker.Reset();
             Expect(!tracker.Observe(ProjectionMode.Duplicate,out enabled),"Reapply debounce");
             Expect(tracker.Observe(ProjectionMode.Duplicate,out enabled)&&!enabled,"Reapply off");
-            Console.WriteLine("Projection tracker tests passed.");
+            Version version;
+            Expect(Updater.TryVersion("v1.3.10",out version)&&version==new Version(1,3,10,0),"Stable release version");
+            Expect(!Updater.TryVersion("v1.3.1-beta",out version),"Reject prerelease tag");
+            Expect(!Updater.TryVersion("v1.3.65535",out version),"Reject overflow version");
+            Expect(!Updater.TryVersion("v1.3.1/other",out version),"Reject unsafe tag");
+            Expect(Updater.ValidHash(new string('a',64))&&!Updater.ValidHash("abc"),"Checksum format");
+            Console.WriteLine("Projection and updater logic tests passed.");
             return 0;
         }
     }

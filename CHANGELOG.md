@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0 — 2026-12-09
+
+- Optional automatic GitHub release checks and installation; manual update check in tray menu.
+- SHA-256 and assembly version validation, staged replacement and attempted rollback on early restart failure.
+- Automatic installation waits for monitoring to be off.
+- Windows runtime and first publication verification pending.
+
 ## 1.2.0 — 2026-12-09
 
 - Left-click opens a compact selected-input volume flyout with a live slider and monitoring button.

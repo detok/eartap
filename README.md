@@ -2,7 +2,7 @@
 
 **Your inputs. One click.**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-blue) ![Version](https://img.shields.io/badge/version-1.2.0-blue)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-blue) ![Version](https://img.shields.io/badge/version-1.3-blue)
 
 A lightweight Windows system tray utility for toggling audio input monitoring without interrupting normal system audio.
 
@@ -19,7 +19,7 @@ Switching your monitor between your PC and game console? If the monitor's audio 
 - Optional startup with Windows.
 - Optional AutoSwitch: follow Windows Win+P projection modes.
 - Green icon = on, gray = off, amber = unavailable or no input selected.
-- No recording, extra audio loopback stream, network communication or telemetry.
+- No recording, extra audio loopback stream or telemetry. Update checks contact GitHub only.
 
 ## Install
 
@@ -53,6 +53,16 @@ For a dual-monitor PC where the primary monitor is also used for a console:
 EarTap reads Windows' projection topology; it does not switch the monitor's HDMI/DisplayPort input, change the Windows display layout, or change your default audio output. AutoSwitch is off by default and remembers your preference. It applies the rule after two consecutive one-second samples, including when first enabled or started. Unknown topology leaves audio unchanged. Manual changes remain in effect until the next detected projection mode change, once the initial automatic rule has settled. Use **Reapply automatic rule** to apply the current mode again or retry an error. The tray menu shows the detected projection mode.
 
 The rule follows the Windows projection mode, not the identity of a particular physical monitor. Some drivers or temporary display configurations may report an unexpected or unavailable topology; disable AutoSwitch and use manual control if so. See [Microsoft's QueryDisplayConfig documentation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-querydisplayconfig). The project owner reported AutoSwitch worked on their dual-monitor setup on December 6, 2026; other configurations may behave differently.
+
+## Automatic updates
+
+Install 1.3 or later once using the source installer. Right-click **Updates → Check for updates** to manually check, or enable **Automatically install updates**. When enabled, EarTap checks GitHub on startup (after 15 seconds) and every six hours; it downloads the latest stable published release and waits until input monitoring is off and the tray menu and volume flyout are closed before restarting. The setting is off by default. Manual installation is possible while monitoring is on. Windows and EarTap preferences stay in place; AutoSwitch reevaluates the projection mode on restart.
+
+The updater only replaces the per-user installed copy, not portable builds. It checks the release version, SHA-256 checksum and assembly identity, stages the executable, then replaces it after the old process exits. It attempts to restore the previous executable if the updated process fails to remain running for four seconds. This is not a guarantee against all failures. The release and checksum are unsigned, so users must trust the official GitHub repository and its maintainers. A failed check leaves the current version running.
+
+### Publishing
+
+The Windows release workflow builds and runs logic tests on pushes to main, and publishes successful builds as stable GitHub releases with a monotonically increasing build number (1.3.<workflow run number>). The locally built source installer is version 1.3.0. Future feature-series changes must update the build version and workflow prefix together. Workflow reruns do not overwrite existing releases. GitHub Actions must be enabled and permitted to create releases.
 
 ## Build from source
 
