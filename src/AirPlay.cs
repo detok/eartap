@@ -98,6 +98,16 @@ namespace EarTap {
                 RedirectStandardInput=true, RedirectStandardOutput=true, StandardOutputEncoding=System.Text.Encoding.UTF8
             }};
         }
+        Remote remote;
+        public bool HasYamaha { get { return host!="" && mode!=0; } }
+        public int Zone { get { return mode; } }
+        public string Host { get { return host; } }
+        public bool RemoteOpen { get { return remote!=null && !remote.IsDisposed; } }
+        public Process RemoteProcess(string target) { return NewProcess("remote "+target); }
+        public void ShowRemote() {
+            if(RemoteOpen) { remote.WindowState=FormWindowState.Normal; remote.Activate(); return; }
+            remote=new Remote(this); remote.ShowNear(Cursor.Position);
+        }
         public void Setup() {
             if(Busy) return;
             try {
@@ -152,6 +162,7 @@ namespace EarTap {
                         using(var k=Registry.CurrentUser.CreateSubKey(Key)) {
                             k.SetValue("Pair",channels.SelectedIndex); k.SetValue("Host",ip); k.SetValue("Mode",adapter.SelectedIndex); k.SetValue("Quiet",silence.Checked?1:0);
                         }
+                        if(RemoteOpen) remote.Close();
                         host=ip; pair=channels.SelectedIndex; mode=adapter.SelectedIndex; quiet=silence.Checked; form.Close();
                     };
                     var context=System.Threading.SynchronizationContext.Current;
@@ -251,6 +262,7 @@ namespace EarTap {
             if(error!=null) Warn(error);
         }
         public void Dispose() {
+            if(RemoteOpen) remote.Close();
             poll.Dispose(); Stop();
             // Let the helper finish receiver rollback even after the tray exits.
             if(child!=null) child.WaitForExit(2500);

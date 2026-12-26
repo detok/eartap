@@ -17,7 +17,7 @@ if /i "%~2"=="beta" (
 )
 > "%~dp0dist\Version.cs" echo [assembly: System.Reflection.AssemblyVersion("%VERSION%.%REV%")]
 >> "%~dp0dist\Version.cs" echo [assembly: System.Reflection.AssemblyFileVersion("%VERSION%.%REV%")]
-"%FX%\csc.exe" /nologo /target:winexe %RESOURCE% /optimize+ /platform:anycpu /out:"%~dp0dist\EarTap.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "%~dp0src\EarTap.cs" "%~dp0src\AirPlay.cs" "%~dp0src\Updater.cs" "%~dp0dist\Version.cs"
+"%FX%\csc.exe" /nologo /target:winexe %RESOURCE% /optimize+ /platform:anycpu /out:"%~dp0dist\EarTap.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll "%~dp0src\Remote.cs" "%~dp0src\EarTap.cs" "%~dp0src\AirPlay.cs" "%~dp0src\Updater.cs" "%~dp0dist\Version.cs"
 if errorlevel 1 exit /b 1
 echo Built "%~dp0dist\EarTap.exe" %VERSION%
 

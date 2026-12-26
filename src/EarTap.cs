@@ -242,7 +242,7 @@ namespace EarTap {
             FormBorderStyle=FormBorderStyle.FixedToolWindow;
             ShowInTaskbar=false; TopMost=true; StartPosition=FormStartPosition.Manual;
             AutoScaleMode=AutoScaleMode.Dpi; AutoScaleDimensions=new SizeF(96f,96f);
-            ClientSize=new Size(330,304);
+            ClientSize=new Size(330,air.HasYamaha?330:281);
             var heading=new Label { Text="Input volume",Location=new Point(14,10),Size=new Size(300,23),Font=new Font(SystemFonts.MessageBoxFont,FontStyle.Bold) };
             var device=new Label { Text=name,Location=new Point(14,34),Size=new Size(300,22),AutoEllipsis=true };
             slider=new TrackBar { Minimum=0,Maximum=100,TickStyle=TickStyle.None,SmallChange=1,LargeChange=10,AutoSize=false,Location=new Point(8,62),Size=new Size(256,32),Enabled=false,AccessibleName="Selected recording input volume" };
@@ -258,6 +258,10 @@ namespace EarTap {
             var up=new Button { Left=160,Top=243,Width=52,Height=33,Text="+1 dB" };
             var mute=new Button { Left=218,Top=243,Width=98,Height=33 };
             Controls.AddRange(new Control[]{target,send,setup,down,volume,up,mute});
+            var remote=new Button { Left=14,Top=air.HasYamaha?284:243,Width=302,Height=34,Text="Open remote",FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(28,40,48),ForeColor=Color.FromArgb(117,232,192) };
+            remote.Click+=delegate { air.ShowRemote(); };
+            Controls.Add(remote);
+            mute.Visible=volume.Visible=up.Visible=down.Visible=air.HasYamaha;
             Action sync=delegate {
                 target.Text=air.Target; send.Text=air.Caption; setup.Enabled=!air.Busy;
                 down.Enabled=up.Enabled=air.Adjustable; mute.Enabled=air.CanMute;
@@ -405,6 +409,7 @@ namespace EarTap {
             menu.Items.AddRange(new ToolStripItem[]{status,new ToolStripSeparator(),new ToolStripMenuItem("Input volume...",null,delegate { ShowVolume(); }),toggle,on,off,new ToolStripSeparator(),inputs,new ToolStripMenuItem("Refresh inputs",null,delegate { Populate(); RefreshState(); }),new ToolStripMenuItem("Windows recording settings",null,delegate { try { Process.Start("control.exe","mmsys.cpl,,1"); } catch(Exception ex) { Error(ex); } }),new ToolStripSeparator(),autoSwitch,projectionStatus,new ToolStripMenuItem("Reapply automatic rule",null,delegate { if(autoEnabled) { projectionTracker.Reset(); autoResult="Waiting for stable projection"; } }),new ToolStripSeparator(),updates,startup,new ToolStripMenuItem("Exit",null,delegate { ExitThread(); })});
             var cast=new ToolStripMenuItem("AirPlay",null,delegate { air.Toggle(); });
             var receiver=new ToolStripMenuItem("AirPlay settings...",null,delegate { air.Setup(); });
+            menu.Items.Insert(3,new ToolStripMenuItem("Open remote",null,delegate { air.ShowRemote(); }));
             menu.Items.Insert(3,cast); menu.Items.Insert(4,receiver);
             menu.Opening+=delegate { cast.Text="AirPlay - "+air.Caption; receiver.Enabled=!air.Busy; Populate(); RefreshState(); UpdateStartup(); UpdateProjectionStatus(SafeProjection()); };
             tray=new NotifyIcon { Icon=amber, Text="EarTap - select an input", ContextMenuStrip=menu, Visible=true };
@@ -485,7 +490,7 @@ namespace EarTap {
                     if(manualUpdate) { OfferUpdate(); return; }
                 } else Updater.Discard(result);
             }
-            if(pendingUpdate!=null && autoUpdates && !manualUpdate && (current==false || String.IsNullOrEmpty(selectedId)) && !air.Busy && flyout==null && !menu.Visible) {
+            if(pendingUpdate!=null && autoUpdates && !manualUpdate && (current==false || String.IsNullOrEmpty(selectedId)) && !air.Busy && !air.RemoteOpen && flyout==null && !menu.Visible) {
                 updateStatus.Text="Installing update"; ApplyUpdate(); return;
             }
             if(autoUpdates && !checkingUpdate && pendingUpdate==null && DateTime.UtcNow>=nextUpdateCheck) CheckUpdates(false);

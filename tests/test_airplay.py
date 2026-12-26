@@ -42,6 +42,59 @@ class AudioSink(asyncio.DatagramProtocol):
 
 
 class Tests(unittest.IsolatedAsyncioTestCase):
+    async def test_standalone_remote(self):
+        from remote import ReceiverRemote
+        controller = ReceiverRemote("192.168.1.7", SECOND)
+        controller.device = MockYamaha()
+        self.assertEqual((await controller.command("read"))["power"], "Standby")
+        await controller.command("On")
+        self.assertEqual((await controller.command("down"))["level"], -220)
+        self.assertEqual((await controller.command("mute"))["mute"], "On")
+        self.assertEqual((await controller.device.status(MAIN)).findtext("Power_Control/Power"), "Standby")
+        with self.assertRaises(RuntimeError):
+            await controller.device.control("up")  # sender still requires AirPlay
+        with self.assertRaises(ValueError):
+            await controller.command("source", "HDMI9")
+        sources = ET.fromstring("""<YAMAHA_AV><Zone_2><Input><Input_Sel_Item>
+            <Item_1><Param>AV2</Param><RW>RW</RW><Title>Console</Title></Item_1>
+            <Item_2><Param>AV3</Param><RW>R</RW></Item_2>
+            </Input_Sel_Item></Input></Zone_2></YAMAHA_AV>""")
+        with patch.object(controller.device, "post", return_value=sources):
+            self.assertEqual((await controller.command("inputs"))["inputs"], {"AV2":"Console"})
+        self.assertEqual((await controller.command("source","AV2"))["source"], "AV2")
+        self.assertEqual((await controller.command("Standby"))["power"], "Standby")
+
+    async def test_companion_remote(self):
+        from remote import Television
+        from unittest.mock import Mock
+        tv = Television()
+        service = SimpleNamespace(credentials="test-token", protocol=sender.Protocol.Companion)
+        pairing = SimpleNamespace(begin=AsyncMock(), finish=AsyncMock(), pin=Mock(),
+                                  has_paired=True, service=service, close=AsyncMock())
+        config = SimpleNamespace(name="Test", identifier="id", address="192.168.1.4",
+                                 services=[service], get_service=lambda p:service, set_credentials=Mock())
+        atv = SimpleNamespace(remote_control=AsyncMock(), power=AsyncMock(), close=lambda: set())
+        with patch("remote.pyatv.scan", AsyncMock(return_value=[config])), \
+             patch("remote.pyatv.pair", AsyncMock(return_value=pairing)), \
+             patch("remote.pyatv.connect", AsyncMock(return_value=atv)):
+            self.assertIn("id", (await tv.command("scan"))["devices"])
+            await tv.command("choose", "id")
+            self.assertTrue((await tv.command("pair"))["pin"])
+            with self.assertRaises(ValueError):
+                await tv.command("pin", "no")
+            saved = await tv.command("pin", "0042")
+            pairing.pin.assert_called_once_with(42)
+            await tv.command("connect", saved["saved"])
+            config.set_credentials.assert_called_once_with(sender.Protocol.Companion, "test-token")
+            await tv.command("select")
+            await tv.command("On")
+            atv.remote_control.select.assert_awaited_once()
+            atv.power.turn_on.assert_awaited_once()
+            await tv.command("forget")
+            self.assertIsNone(tv.atv)
+            with self.assertRaises(ValueError):
+                await tv.command("select")
+
     async def test_yamaha(self):
         avr = MockYamaha()
         await avr.prepare()

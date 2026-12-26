@@ -87,11 +87,11 @@ class Yamaha:
             source = main.findtext("Input/Input_Sel", "")
             await self.put(SECOND, "Input/Input_Sel", source if source.lower() == "airplay" else "AirPlay")
 
-    async def control(self, command):
+    async def control(self, command, require_airplay=True):
         status = await self.status(self.zone)
         if status.findtext("Power_Control/Power") != "On":
             raise RuntimeError("Receiver switched off")
-        if status.findtext("Input/Input_Sel", "").lower() != "airplay":
+        if require_airplay and status.findtext("Input/Input_Sel", "").lower() != "airplay":
             raise RuntimeError("Receiver is no longer on AirPlay")
         mute = status.findtext("Volume/Mute")
         level = status.find("Volume/Lvl")
@@ -106,7 +106,7 @@ class Yamaha:
                 await self.put(self.zone, "Volume/Lvl", target)
         else:
             return db, mute
-        return await self.control("read")
+        return await self.control("read", require_airplay)
 
     async def restore(self):
         failures = []

@@ -303,8 +303,15 @@ async def transmit(host, receiver, commands, audio):
 
 
 async def run(args):
+    if args[0] == "remote":
+        from remote import serve
+        if args[1] != "tv":
+            address(args[1])
+        return await serve(args[1:])
     if args == ["self-test"]:
         import pyaudiowpatch
+        from remote import Television
+        assert Television()
         assert pyaudiowpatch.paInt16 and Settings() and StreamContext()
         return
     if args == ["scan"]:

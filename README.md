@@ -14,6 +14,14 @@ A lightweight Windows system tray utility for toggling audio input monitoring wi
 - Automatic installs check the beta channel every five minutes while running and defer restarts during AirPlay, monitoring or an open flyout. Automatic installation can be disabled independently.
 - Each push to beta runs Windows and audio tests, bundles and launches the sender for a smoke test, and publishes a GitHub prerelease on success. Only the beta channel follows these prereleases. The stable channel follows the latest published main release. The executable and checksum are unsigned. Enroll only if you trust this repository and its maintainers.
 
+## Remote
+
+Click **Open remote** in the flyout or tray menu. The remote stays open when you switch apps. **Pin** keeps it on top. Close it to resume automatic updates. Changing the remote target leaves playback routing alone.
+
+- **Yamaha** opens on the zone selected in AirPlay settings. Use the top menu to switch between Main and Zone 2. Volume, mute and input status come from the receiver. Wake, standby and source selection are available when EarTap is not streaming. Source names come from the receiver. The transport buttons at the bottom control the current Windows media session, so you can pause a PC podcast independently of receiver volume.
+- **Windows media** sends standard keyboard media commands. It works with players that handle those keys.
+- **Apple TV** discovers compatible TVs on the local network. Choose one, select **Pair remote** and enter the four digits from the TV in EarTap. Windows protects the saved Companion credentials for your user account. **Forget** removes the local copy. Use the arrows, Enter, Backspace and Space or click the remote buttons. Volume and wake behavior depend on the TV and connected equipment. Remote pairing does not enable protected AirPlay audio or automatically wake another device.
+
 ## AirPlay preview for Windows
 
 This branch adds an optional live stream of the **default playback device**. It includes browser audio, podcasts, games and notifications. It does not need a recording input. Existing monitoring and projection shortcuts are independent.
