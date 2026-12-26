@@ -50,7 +50,44 @@ namespace EarTap {
             byte[] b=ip.GetAddressBytes();
             return b.Length==4 && (b[0]==10 || (b[0]==192 && b[1]==168) || (b[0]==172 && b[1]>=16 && b[1]<=31));
         }
+        static readonly object ExtractLock=new object();
+        static string BundledHelper() {
+            lock(ExtractLock) {
+                string version=Path.Combine(Updater.InstallDirectory,"helpers",Updater.Current.ToString(4));
+                string path=Path.Combine(version,"Sender.exe");
+                Directory.CreateDirectory(version);
+                using(var input=typeof(AirPlay).Assembly.GetManifestResourceStream("EarTap.Sender")) {
+                    if(input==null) throw new IOException("Missing embedded AirPlay helper.");
+                    if(File.Exists(path)) {
+                        using(var file=File.OpenRead(path))
+                        using(var hash=System.Security.Cryptography.SHA256.Create()) {
+                            if(Convert.ToBase64String(hash.ComputeHash(file))==Convert.ToBase64String(hash.ComputeHash(input))) return path;
+                            input.Position=0;
+                        }
+                    }
+                    string temp=path+"."+Guid.NewGuid().ToString("N");
+                    try {
+                        using(var file=File.Create(temp)) input.CopyTo(file);
+                        if(File.Exists(path)) File.Replace(temp,path,null);
+                        else File.Move(temp,path);
+                    } finally { if(File.Exists(temp)) File.Delete(temp); }
+                }
+                return path;
+            }
+        }
+        internal static int SmokeTest() {
+            using(var p=Process.Start(new ProcessStartInfo(BundledHelper(),"self-test") { UseShellExecute=false })) {
+                return p.WaitForExit(90000)?p.ExitCode:1;
+            }
+        }
         Process NewProcess(string args) {
+            if(Updater.IsBeta) {
+                string bundled=BundledHelper();
+                return new Process { StartInfo=new ProcessStartInfo(bundled,args) {
+                    WorkingDirectory=Path.GetDirectoryName(bundled), UseShellExecute=false, CreateNoWindow=true,
+                    RedirectStandardInput=true, RedirectStandardOutput=true, StandardOutputEncoding=System.Text.Encoding.UTF8
+                }};
+            }
             string exe=Path.Combine(root,@"env\Scripts\python.exe");
             if(!File.Exists(exe) || !File.Exists(Path.Combine(root,"sender.py")))
                 throw new Exception("Exit EarTap and run Install-AirPlay.cmd from the AirPlay source folder first.");

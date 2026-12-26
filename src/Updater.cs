@@ -17,6 +17,36 @@ namespace EarTap {
     static class Updater {
         const string Repo="https://github.com/detok/eartap";
         const string Api="https://api.github.com/repos/detok/eartap/releases/latest";
+        const string BetaApi="https://api.github.com/repos/detok/eartap/releases?per_page=50";
+        public static bool IsBeta { get { return Current.Revision==1; } }
+        public static string Label(Version version) { return (version.Revision==1?"Beta ":"Stable ")+DisplayVersion(version); }
+        public static bool Applicable(Version current,Version next) {
+            return next!=null && (next.Revision==0 || next.Revision==1) &&
+                (next.Revision!=current.Revision || next>current);
+        }
+        public static Version SelectRelease(string json,bool beta) {
+            object data=new JavaScriptSerializer().DeserializeObject(json);
+            object[] rows=beta?data as object[]:new object[]{data};
+            if(rows==null) throw new IOException("Invalid GitHub response.");
+            Version best=null;
+            foreach(object row in rows) {
+                var release=row as System.Collections.Generic.Dictionary<string,object>;
+                object tag,draft,pre;
+                if(release==null || !release.TryGetValue("tag_name",out tag) || !release.TryGetValue("draft",out draft) ||
+                    !release.TryGetValue("prerelease",out pre) || !Object.Equals(draft,false) || !Object.Equals(pre,beta)) continue;
+                string name=tag as string;
+                if(beta) {
+                    if(name==null || !name.StartsWith("beta-v",StringComparison.Ordinal)) continue;
+                    name=name.Substring(5);
+                }
+                Version v;
+                if(!TryVersion(name,out v) || name!="v"+DisplayVersion(v)) continue;
+                if(beta) v=new Version(v.Major,v.Minor,v.Build,1);
+                if(best==null || v>best) best=v;
+            }
+            if(best==null) throw new IOException(beta?"No published beta found.":"No stable release found.");
+            return best;
+        }
         public static string InstallDirectory { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"EarTap"); } }
         public static string Target { get { return Path.Combine(InstallDirectory,"EarTap.exe"); } }
         public static Version Current { get { return Assembly.GetExecutingAssembly().GetName().Version; } }
@@ -39,7 +69,7 @@ namespace EarTap {
                 if(!Allowed(uri)) throw new InvalidOperationException("Unexpected update download host.");
                 var request=(HttpWebRequest)WebRequest.Create(uri);
                 request.UserAgent="EarTap/"+DisplayVersion(Current);
-                request.Accept="application/octet-stream, application/json";
+                request.Accept=uri.Host=="api.github.com"?"application/vnd.github+json":"application/octet-stream";
                 request.Timeout=15000; request.ReadWriteTimeout=15000; request.AllowAutoRedirect=false;
                 using(var response=(HttpWebResponse)request.GetResponse()) {
                     int code=(int)response.StatusCode;
@@ -65,21 +95,17 @@ namespace EarTap {
             var assembly=AssemblyName.GetAssemblyName(path);
             if(assembly.Name!="EarTap" || assembly.Version!=version) throw new IOException("Update executable version mismatch.");
         }
-        public static UpdateResult Check() {
+        public static UpdateResult Check(bool beta) {
             var result=new UpdateResult();
             try {
-                var release=new JavaScriptSerializer().DeserializeObject(Encoding.UTF8.GetString(Download(Api,1024*1024))) as System.Collections.Generic.Dictionary<string,object>;
-                object tag,draft,pre;
-                if(release==null || !release.TryGetValue("tag_name",out tag) || !release.TryGetValue("draft",out draft) || !release.TryGetValue("prerelease",out pre) || !Object.Equals(draft,false) || !Object.Equals(pre,false)) throw new IOException("No stable release metadata.");
-                Version version;
-                if(!TryVersion(tag as string,out version)) throw new IOException("Invalid release version.");
-                if(version<=Current) return result;
+                Version version=SelectRelease(Encoding.UTF8.GetString(Download(beta?BetaApi:Api,2*1024*1024)),beta);
+                if(!Applicable(Current,version)) return result;
                 result.Version=version;
                 if(!Installed) return result;
-                string root=Repo+"/releases/download/"+(string)tag+"/";
+                string root=Repo+"/releases/download/"+(beta?"beta-v":"v")+DisplayVersion(version)+"/";
                 string hash=Encoding.UTF8.GetString(Download(root+"EarTap.exe.sha256",1024)).Trim();
                 if(!ValidHash(hash)) throw new IOException("Invalid release checksum.");
-                byte[] exe=Download(root+"EarTap.exe",20*1024*1024);
+                byte[] exe=Download(root+"EarTap.exe",100*1024*1024);
                 if(!String.Equals(Hash(exe),hash,StringComparison.OrdinalIgnoreCase)) throw new IOException("Download checksum mismatch.");
                 string stage=Path.Combine(InstallDirectory,"update-"+Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(stage);
@@ -93,7 +119,7 @@ namespace EarTap {
                 return result;
             } catch(WebException ex) {
                 var response=ex.Response as HttpWebResponse;
-                if(response!=null) { bool missing=response.StatusCode==HttpStatusCode.NotFound; response.Close(); if(missing && result.Version==null) return result; }
+                if(response!=null) response.Close();
                 result.Error=ex.Message;
             } catch(Exception ex) { result.Error=ex.Message; }
             return result;
@@ -102,10 +128,10 @@ namespace EarTap {
             if(result!=null && result.Stage!=null) try { Directory.Delete(result.Stage,true); } catch {}
         }
         public static void StartHelper(UpdateResult result) {
-            if(!Installed || result==null || result.Stage==null || result.Version<=Current) throw new InvalidOperationException("No applicable update.");
+            if(!Installed || result==null || result.Stage==null || !Applicable(Current,result.Version)) throw new InvalidOperationException("No applicable update.");
             string helper=Path.Combine(result.Stage,"UpdateHelper.exe");
             using(var self=Process.GetCurrentProcess()) {
-                var start=new ProcessStartInfo(helper,"--apply-update "+self.Id+" "+DisplayVersion(result.Version)+" "+result.Hash);
+                var start=new ProcessStartInfo(helper,"--apply-update "+self.Id+" "+result.Version.ToString(4)+" "+result.Hash);
                 start.UseShellExecute=false; start.WorkingDirectory=result.Stage;
                 using(var child=Process.Start(start)) if(child==null) throw new IOException("Could not start update helper.");
             }
@@ -126,7 +152,7 @@ namespace EarTap {
             bool replaced=false;
             try {
                 int pid; Version version;
-                if(args.Length!=4 || !Int32.TryParse(args[1],out pid) || pid<=0 || !TryVersion("v"+args[2],out version) || !ValidHash(args[3]) || version<=Current ||
+                if(args.Length!=4 || !Int32.TryParse(args[1],out pid) || pid<=0 || !Version.TryParse(args[2],out version) || !ValidHash(args[3]) || !Applicable(Current,version) ||
                     !String.Equals(Path.GetDirectoryName(stage),InstallDirectory,StringComparison.OrdinalIgnoreCase) ||
                     !Regex.IsMatch(Path.GetFileName(stage),@"\Aupdate-[0-9a-f]{32}\z") ||
                     (File.GetAttributes(stage)&FileAttributes.ReparsePoint)!=0 ||
@@ -159,3 +185,4 @@ namespace EarTap {
         }
     }
 }
+

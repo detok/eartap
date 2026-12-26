@@ -27,8 +27,17 @@ namespace EarTap {
             Expect(!Updater.TryVersion("v1.3.65535",out version),"Reject overflow version");
             Expect(!Updater.TryVersion("v1.3.1/other",out version),"Reject unsafe tag");
             Expect(Updater.ValidHash(new string('a',64))&&!Updater.ValidHash("abc"),"Checksum format");
+            Version beta=Updater.SelectRelease(@"[{""tag_name"":""beta-v1.4.10"",""draft"":false,""prerelease"":true},
+                {""tag_name"":""beta-v1.4.11"",""draft"":true,""prerelease"":true},
+                {""tag_name"":""v2.0.0"",""draft"":false,""prerelease"":false},
+                {""tag_name"":""beta-v1.4.8"",""draft"":false,""prerelease"":true}]",true);
+            Version stable=Updater.SelectRelease(@"{""tag_name"":""v1.3.2"",""draft"":false,""prerelease"":false}",false);
+            Expect(beta==new Version(1,4,10,1),"Select newest published beta");
+            Expect(Updater.Applicable(beta,stable) && Updater.Applicable(stable,beta),"Allow either channel switch");
+            Expect(!Updater.Applicable(beta,beta) && !Updater.Applicable(stable,new Version(1,3,1,0)),"No same channel downgrade");
             Console.WriteLine("Projection and updater logic tests passed.");
             return 0;
         }
     }
 }
+

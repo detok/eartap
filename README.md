@@ -6,15 +6,25 @@
 
 A lightweight Windows system tray utility for toggling audio input monitoring without interrupting normal system audio.
 
+## Beta updates
+
+[Get the latest beta from Releases](https://github.com/detok/eartap/releases). Choose the newest **EarTap Beta** prerelease and download **EarTap.exe**. Exit the previous tray app, launch the download and accept the one-time install. It installs under your Windows account, keeps EarTap settings and enables both **Beta updates** and **Automatically install updates**. This 64-bit build includes its own AirPlay helper. No separate Python installation is required.
+
+- Use **Updates → Beta updates** to pick the channel. To return to stable, clear the checkbox and choose **Check for updates**. Confirm the stable version even if its version number is lower. Stable builds may lack preview features.
+- Automatic installs check the beta channel every five minutes while running and defer restarts during AirPlay, monitoring or an open flyout. Automatic installation can be disabled independently.
+- Each push to beta runs Windows and audio tests, bundles and launches the sender for a smoke test, and publishes a GitHub prerelease on success. Only the beta channel follows these prereleases. The stable channel follows the latest published main release. The executable and checksum are unsigned. Enroll only if you trust this repository and its maintainers.
+
 ## AirPlay preview for Windows
 
 This branch adds an optional live stream of the **default playback device**. It includes browser audio, podcasts, games and notifications. It does not need a recording input. Existing monitoring and projection shortcuts are independent.
+
+For the packaged beta, skip to step 3. To run a portable developer build instead, follow all steps.
 
 1. Exit EarTap from the tray. Extract the source ZIP to a folder you can keep.
 2. Run **Install-AirPlay.cmd**. It builds a portable copy, creates a local Python environment, downloads pyatv and PyAudioWPatch with their dependencies, and runs tests. If needed, install 64-bit Python 3.12 with `winget install -e --id Python.Python.3.12 --scope user` and rerun setup. The ordinary Install.cmd does not include the helper.
 3. Start with low receiver levels. Left-click the headphones, choose **Settings**, and pick a discovered device or enter its private IPv4 address. The address is saved locally. A DHCP reservation helps keep it stable. Discovery requires mDNS and a trusted LAN. Use **Test connection** to check control and AirPlay without switching inputs or starting playback. Turn on a sleeping receiver manually before testing the audio service. If discovery fails after the Yamaha control API answers, EarTap tries the last AirPlay port seen at that IP, or TCP 5000 if none is known. AirPlay-only mode still requires discovery. An RTSP response confirms reachability only. A 401 response indicates authentication is required.
 4. Choose **AirPlay only** for basic playback, **Yamaha - Main zone** for receiver control, or **Yamaha - Zone 2** if the other room is wired to that zone. Network Standby must be enabled to wake a compatible Yamaha from standby. Zone 2 requires a working second zone with variable volume for level control.
-5. Select **Send to receiver**. While connected, the Yamaha controls show the active zone's level and mute state, with 1 dB steps. EarTap limits upward adjustments to -20 dB. This does not reduce a higher existing volume. **Back to PC** disconnects. To start the preview again use **dist/EarTap.exe**. Exit before returning to the regular installation.
+5. Select **Send to receiver**. While connected, the Yamaha controls show the active zone's level and mute state, with 1 dB steps. EarTap limits upward adjustments to -20 dB. This does not reduce a higher existing volume. **Back to PC** disconnects. To start a portable developer build again use **dist/EarTap.exe**. Exit before returning to the regular installation.
 
 ### Behavior and limits
 

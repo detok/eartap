@@ -24,3 +24,25 @@ jobs:
           if ($LASTEXITCODE) { throw 'Dependency installation failed' }
           python tests/test_airplay.py
           if ($LASTEXITCODE) { throw 'AirPlay tests failed' }
+      - name: Bundle AirPlay and verify Windows executable
+        shell: pwsh
+        run: |
+          python -m PyInstaller --clean --noconfirm --onefile --name Sender --collect-all pyatv --collect-all pyaudiowpatch airplay/sender.py
+          if ($LASTEXITCODE) { throw 'Helper build failed' }
+          $version = "1.4.$env:GITHUB_RUN_NUMBER"
+          cmd /c Build.cmd $version beta
+          if ($LASTEXITCODE) { throw 'Beta build failed' }
+          $actual = [Reflection.AssemblyName]::GetAssemblyName((Resolve-Path dist/EarTap.exe)).Version
+          if ($actual.ToString() -ne "$version.1") { throw 'Incorrect beta revision' }
+          $test = Start-Process -FilePath dist/EarTap.exe -ArgumentList '--test-bundle' -Wait -PassThru
+          if ($test.ExitCode) { throw 'Embedded sender failed to launch' }
+          (Get-FileHash dist/EarTap.exe -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content -Encoding ascii dist/EarTap.exe.sha256
+          "EARTAP_VERSION=$version" >> $env:GITHUB_ENV
+      - name: Publish beta only
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "beta-v$env:EARTAP_VERSION"
+          gh release create $tag dist/EarTap.exe dist/EarTap.exe.sha256 LICENSE --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "EarTap Beta $env:EARTAP_VERSION" --notes "Beta build from $env:GITHUB_SHA. Exit EarTap and run EarTap.exe once to enroll. Use Updates > Beta updates to change channels." --prerelease --latest=false
+          if ($LASTEXITCODE) { throw 'Beta publication failed' }

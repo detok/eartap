@@ -353,7 +353,7 @@ namespace EarTap {
         bool? current;
         readonly AirPlay air=new AirPlay();
         VolumeFlyout flyout;
-        readonly ToolStripMenuItem updateAuto, updateStatus, updateCheck;
+        readonly ToolStripMenuItem betaUpdates, updateAuto, updateStatus, updateCheck;
         bool autoUpdates, checkingUpdate, manualUpdate;
         volatile UpdateResult completedUpdate;
         UpdateResult pendingUpdate;
@@ -395,11 +395,13 @@ namespace EarTap {
             startup=new ToolStripMenuItem("Start with Windows",null,delegate { ChangeStartup(); });
             autoSwitch=new ToolStripMenuItem("AutoSwitch (Win+P)",null,delegate { ToggleAutoSwitch(); }) { Checked=autoEnabled };
             projectionStatus=new ToolStripMenuItem("Projection: checking...") { Enabled=false };
+            bool beta=Object.Equals(Registry.GetValue(@"HKEY_CURRENT_USER\Software\EarTap","BetaUpdates",Updater.IsBeta?1:0)??(Updater.IsBeta?1:0),1);
+            betaUpdates=new ToolStripMenuItem("Beta updates",null,delegate { ChangeChannel(); }) { Checked=beta,Enabled=Updater.Installed };
             updateAuto=new ToolStripMenuItem("Automatically install updates",null,delegate { ToggleUpdates(); }) { Checked=autoUpdates, Enabled=Updater.Installed };
             updateCheck=new ToolStripMenuItem("Check for updates...",null,delegate { CheckUpdates(true); });
-            updateStatus=new ToolStripMenuItem("EarTap "+Updater.DisplayVersion(Updater.Current)) { Enabled=false };
+            updateStatus=new ToolStripMenuItem("EarTap "+Updater.Label(Updater.Current)) { Enabled=false };
             var updates=new ToolStripMenuItem("Updates");
-            updates.DropDownItems.AddRange(new ToolStripItem[]{updateStatus,updateCheck,updateAuto,new ToolStripMenuItem("GitHub releases",null,delegate { try { Process.Start("https://github.com/detok/eartap/releases"); } catch(Exception ex) { Error(ex); } })});
+            updates.DropDownItems.AddRange(new ToolStripItem[]{updateStatus,updateCheck,betaUpdates,updateAuto,new ToolStripMenuItem("GitHub releases",null,delegate { try { Process.Start("https://github.com/detok/eartap/releases"); } catch(Exception ex) { Error(ex); } })});
             menu.Items.AddRange(new ToolStripItem[]{status,new ToolStripSeparator(),new ToolStripMenuItem("Input volume...",null,delegate { ShowVolume(); }),toggle,on,off,new ToolStripSeparator(),inputs,new ToolStripMenuItem("Refresh inputs",null,delegate { Populate(); RefreshState(); }),new ToolStripMenuItem("Windows recording settings",null,delegate { try { Process.Start("control.exe","mmsys.cpl,,1"); } catch(Exception ex) { Error(ex); } }),new ToolStripSeparator(),autoSwitch,projectionStatus,new ToolStripMenuItem("Reapply automatic rule",null,delegate { if(autoEnabled) { projectionTracker.Reset(); autoResult="Waiting for stable projection"; } }),new ToolStripSeparator(),updates,startup,new ToolStripMenuItem("Exit",null,delegate { ExitThread(); })});
             var cast=new ToolStripMenuItem("AirPlay",null,delegate { air.Toggle(); });
             var receiver=new ToolStripMenuItem("AirPlay settings...",null,delegate { air.Setup(); });
@@ -411,6 +413,17 @@ namespace EarTap {
             timer=new System.Windows.Forms.Timer { Interval=1000 }; timer.Tick+=delegate { if(++ticks%5==0) RefreshState(); PollProjection(); PollUpdates(); }; timer.Start();
             Populate(); RefreshState(); UpdateProjectionStatus(SafeProjection());
             if(String.IsNullOrEmpty(selectedId)) ShowHint();
+        }
+        void ChangeChannel() {
+            if(checkingUpdate) return;
+            try {
+                bool beta=!betaUpdates.Checked;
+                using(var k=Registry.CurrentUser.CreateSubKey(SettingsKey)) k.SetValue("BetaUpdates",beta?1:0,RegistryValueKind.DWord);
+                betaUpdates.Checked=beta;
+                Updater.Discard(pendingUpdate); pendingUpdate=null; manualUpdate=false;
+                updateStatus.Text="EarTap "+Updater.Label(Updater.Current)+" - checking "+(beta?"beta":"stable")+" next";
+                nextUpdateCheck=DateTime.UtcNow.AddSeconds(15);
+            } catch(Exception e) { Error(e); }
         }
         void ToggleUpdates() {
             try {
@@ -426,18 +439,20 @@ namespace EarTap {
             if(checkingUpdate) return;
             if(pendingUpdate!=null) { if(manual) OfferUpdate(); return; }
             checkingUpdate=true; updateStatus.Text="Checking GitHub...";
-            nextUpdateCheck=DateTime.UtcNow.AddHours(6);
-            var worker=new Thread(delegate() { completedUpdate=Updater.Check(); });
+            bool beta=betaUpdates.Checked;
+            betaUpdates.Enabled=false;
+            nextUpdateCheck=beta?DateTime.UtcNow.AddMinutes(5):DateTime.UtcNow.AddHours(6);
+            var worker=new Thread(delegate() { completedUpdate=Updater.Check(beta); });
             worker.IsBackground=true; worker.Start();
         }
         void OfferUpdate() {
             var result=pendingUpdate;
             if(result==null) { manualUpdate=false; return; }
             if(result.Stage==null) {
-                MessageBox.Show("EarTap "+Updater.DisplayVersion(result.Version)+" is available. Portable copies can be updated from GitHub Releases.","EarTap updates",MessageBoxButtons.OK,MessageBoxIcon.Information);
+                MessageBox.Show("EarTap "+Updater.Label(result.Version)+" is available. Portable copies can be updated from GitHub Releases.","EarTap updates",MessageBoxButtons.OK,MessageBoxIcon.Information);
                 pendingUpdate=null; manualUpdate=false; return;
             }
-            var answer=MessageBox.Show("Install EarTap "+Updater.DisplayVersion(result.Version)+" now? EarTap will restart; your settings are retained.","EarTap updates",MessageBoxButtons.YesNo,MessageBoxIcon.Question);
+            var answer=MessageBox.Show("Install EarTap "+Updater.Label(result.Version)+" now? EarTap will restart; your settings are retained.","EarTap updates",MessageBoxButtons.YesNo,MessageBoxIcon.Question);
             manualUpdate=false;
             if(answer==DialogResult.Yes) ApplyUpdate();
             else { Updater.Discard(pendingUpdate); pendingUpdate=null; updateStatus.Text="Update postponed"; }
@@ -455,17 +470,18 @@ namespace EarTap {
         }
         void PollUpdates() {
             if(completedUpdate!=null) {
-                var result=completedUpdate; completedUpdate=null; checkingUpdate=false;
+                var result=completedUpdate; completedUpdate=null; checkingUpdate=false; betaUpdates.Enabled=Updater.Installed;
                 if(result.Error!=null) {
                     updateStatus.Text="Update check failed";
+                    if(betaUpdates.Checked!=Updater.IsBeta) nextUpdateCheck=DateTime.UtcNow.AddMinutes(5);
                     if(manualUpdate) MessageBox.Show(result.Error,"EarTap updates",MessageBoxButtons.OK,MessageBoxIcon.Warning);
                     manualUpdate=false;
                 } else if(result.Version==null) {
-                    updateStatus.Text="EarTap "+Updater.DisplayVersion(Updater.Current)+" - up to date";
-                    if(manualUpdate) MessageBox.Show("No newer published release found.","EarTap updates");
+                    updateStatus.Text="EarTap "+Updater.Label(Updater.Current)+" - up to date";
+                    if(manualUpdate) MessageBox.Show("You have the latest selected release.","EarTap updates");
                     manualUpdate=false;
                 } else if(manualUpdate || autoUpdates) {
-                    pendingUpdate=result; updateStatus.Text="Update "+Updater.DisplayVersion(result.Version)+" ready";
+                    pendingUpdate=result; updateStatus.Text="Update "+Updater.Label(result.Version)+" ready";
                     if(manualUpdate) { OfferUpdate(); return; }
                 } else Updater.Discard(result);
             }
@@ -574,10 +590,32 @@ namespace EarTap {
         protected override void ExitThreadCore() { air.Dispose(); Updater.Discard(pendingUpdate); pendingUpdate=null; CloseVolume(); timer.Stop(); timer.Dispose(); tray.Visible=false; tray.Dispose(); menu.Dispose(); green.Dispose(); gray.Dispose(); amber.Dispose(); base.ExitThreadCore(); }
     }
     static class Program {
+        static void InstallBeta() {
+            const string key=@"Software\EarTap";
+            if(MessageBox.Show("Install EarTap Beta for your Windows account and enable automatic beta updates? This replaces your installed EarTap, keeps your settings and lets you switch back under Updates.","EarTap Beta",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes) return;
+            try {
+                System.IO.Directory.CreateDirectory(Updater.InstallDirectory);
+                string temp=Updater.Target+"."+Guid.NewGuid().ToString("N");
+                System.IO.File.Copy(Application.ExecutablePath,temp);
+                try {
+                    if(System.IO.File.Exists(Updater.Target)) System.IO.File.Replace(temp,Updater.Target,Updater.Target+".previous");
+                    else System.IO.File.Move(temp,Updater.Target);
+                } finally { if(System.IO.File.Exists(temp)) System.IO.File.Delete(temp); }
+                using(var k=Registry.CurrentUser.CreateSubKey(key)) {
+                    k.SetValue("BetaUpdates",1,RegistryValueKind.DWord);
+                    k.SetValue("AutoUpdates",1,RegistryValueKind.DWord);
+                }
+                Process.Start(new ProcessStartInfo(Updater.Target) { UseShellExecute=false,WorkingDirectory=Updater.InstallDirectory });
+            } catch(Exception ex) { MessageBox.Show(ex.Message,"EarTap installation"); }
+        }
         [STAThread] static void Main(string[] args) {
+            if(args.Length==1 && args[0]=="--test-bundle") { Environment.ExitCode=AirPlay.SmokeTest(); return; }
             if(args.Length>0 && args[0]=="--apply-update") { Environment.ExitCode=Updater.Apply(args); return; }
             bool first; using(var mutex=new Mutex(true,@"Local\EarTap.Tray.v1",out first)) {
                 if(!first) { MessageBox.Show("EarTap is already running. Look in the notification area (the ^ arrow).","EarTap"); return; }
+                if(Updater.IsBeta && !Updater.Installed) {
+                    mutex.ReleaseMutex(); mutex.Close(); InstallBeta(); return;
+                }
                 Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
                 Updater.Cleanup(); Application.Run(new Tray()); GC.KeepAlive(mutex);
             }

@@ -83,7 +83,8 @@ class Loopback:
 
 
 def port_file(host):
-    return Path(__file__).with_name("raop-" + address(host) + ".port")
+    directory = Path(sys.executable).parent.parent if getattr(sys, "frozen", False) else Path(__file__).parent
+    return directory / ("raop-" + address(host) + ".port")
 
 
 def remember(device):
@@ -217,6 +218,10 @@ async def play(host, receiver, commands):
 
 
 async def run(args):
+    if args == ["self-test"]:
+        import pyaudiowpatch
+        assert pyaudiowpatch.paInt16 and Settings() and StreamContext()
+        return
     if args == ["scan"]:
         for dev in await discover():
             remember(dev)
@@ -268,6 +273,8 @@ async def run(args):
 
 if __name__ == "__main__":
     try:
+        if sys.stdout:
+            sys.stdout.reconfigure(encoding="utf-8")
         asyncio.run(run(sys.argv[1:]))
     except Exception as error:
         emit("ERROR", str(error) or type(error).__name__)
