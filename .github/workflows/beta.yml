@@ -1,0 +1,26 @@
+name: EarTap beta
+on:
+  push:
+    branches: [beta]
+permissions:
+  contents: write
+concurrency:
+  group: eartap-beta
+  cancel-in-progress: false
+jobs:
+  beta:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test Windows and AirPlay
+        shell: pwsh
+        run: |
+          cmd /c Test.cmd
+          if ($LASTEXITCODE) { throw 'Windows tests failed' }
+          python -m pip install --only-binary=:all: pyatv==0.18.0 PyAudioWPatch==0.2.12.9 pyinstaller==6.16.0
+          if ($LASTEXITCODE) { throw 'Dependency installation failed' }
+          python tests/test_airplay.py
+          if ($LASTEXITCODE) { throw 'AirPlay tests failed' }
