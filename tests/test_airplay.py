@@ -4,6 +4,7 @@ import sys
 import unittest
 import tempfile
 from pathlib import Path
+from array import array
 from types import SimpleNamespace
 from unittest.mock import patch, AsyncMock
 from xml.etree import ElementTree as ET
@@ -67,6 +68,29 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await avr.restore()
         self.assertEqual((await avr.status(SECOND)).findtext("Input/Input_Sel"), "TUNER")
         self.assertEqual((await avr.status(SECOND)).findtext("Power_Control/Power"), "On")
+
+    def test_downmix(self):
+        for channels in (3, 4, 5, 6, 8, 16):
+            frames = array("h", [500, -500] + [0]*(channels-2)).tobytes()*10
+            self.assertEqual(sender.stereo(frames, channels), array("h", [500, -500]*10).tobytes())
+        for channels in (6, 8):
+            frames = array("h", [0, 0, 10000, 16000]+[0]*(channels-4)).tobytes()
+            self.assertEqual(list(array("h", sender.stereo(frames, channels))), [7071, 7071])
+        self.assertEqual(sender.stereo(bytes.fromhex("1234"), 1), bytes.fromhex("12341234"))
+
+    def test_pair(self):
+        frames = array("h", [10, 20, 30, 40, 50, 60, 70, 80]).tobytes()
+        self.assertEqual(array("h", sender.stereo(frames, 4, 2)).tolist(), [30, 40, 70, 80])
+        with self.assertRaises(ValueError):
+            sender.stereo(frames, 4, 3)
+
+    async def test_multichannel_resampling(self):
+        audio = sender.Loopback()
+        audio.rate, audio.channels = 48000, 8
+        block = array("h", [0, 0, 10000, 0, 0, 0, 0, 0]*480).tobytes()
+        self.assertEqual(audio.capture(block, 480, None, 0), (None, 0))
+        self.assertEqual(len(audio.data), 441*4)
+        self.assertEqual(await audio.readframes(1), bytes.fromhex("1b9f1b9f"))
 
     async def test_resample(self):
         audio = sender.Loopback()

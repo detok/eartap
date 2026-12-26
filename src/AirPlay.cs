@@ -15,7 +15,7 @@ namespace EarTap {
         readonly ConcurrentQueue<string> lines = new ConcurrentQueue<string>();
         Process child;
         string host="", output, error;
-        int mode;
+        int mode, pair;
         bool quiet=true, ready, stopping;
         DateTime deadline;
         public Action<string> Warn;
@@ -40,6 +40,7 @@ namespace EarTap {
                 host=k.GetValue("Host","") as string;
                 if(!Valid(host)) host="";
                 mode=Math.Max(0,Math.Min(2,Convert.ToInt32(k.GetValue("Mode",0))));
+                pair=Math.Max(0,Math.Min(8,Convert.ToInt32(k.GetValue("Pair",0))));
                 quiet=Convert.ToInt32(k.GetValue("Quiet",1))!=0;
             }
             poll.Tick+=delegate { Tick(); };
@@ -100,7 +101,7 @@ namespace EarTap {
             if(Busy) return;
             try {
                 using(var scan=NewProcess("scan"))
-                using(var form=new Form { Text="EarTap  /  AirPlay output", ClientSize=new Size(404,288),
+                using(var form=new Form { Text="EarTap  /  AirPlay output", ClientSize=new Size(404,398),
                     FormBorderStyle=FormBorderStyle.FixedDialog, MaximizeBox=false, MinimizeBox=false,
                     StartPosition=FormStartPosition.CenterScreen, TopMost=true, AutoScaleMode=AutoScaleMode.Dpi }) {
                     var list=new ComboBox { Left=16,Top=36,Width=370,Text=host };
@@ -108,13 +109,19 @@ namespace EarTap {
                     adapter.Items.AddRange(new object[]{"AirPlay only","Yamaha - Main zone","Yamaha - Zone 2 (mutes Main during playback)"});
                     adapter.SelectedIndex=mode;
                     var silence=new CheckBox { Left=16,Top=128,Width=365,Text="Mute PC speakers while streaming",Checked=quiet };
-                    var info=new Label { Left=16,Top=159,Width=370,Height=65,Text="Sends all default Windows playback including notifications. Yamaha control can wake the receiver and switch inputs. Check both zone levels before connecting." };
-                    var test=new Button { Left=16,Top=239,Width=175,Height=32,Text="Test connection" };
+                    var channels=new ComboBox { Left=16,Top=178,Width=370,DropDownStyle=ComboBoxStyle.DropDownList };
+                    channels.Items.Add("Auto - stereo / surround downmix");
+                    for(int i=1;i<=8;i++) channels.Items.Add("Channels "+(2*i-1)+" and "+(2*i));
+                    channels.SelectedIndex=pair;
+                    form.Controls.Add(new Label { Left=16,Top=155,Width=370,Text="Windows playback channels" });
+                    form.Controls.Add(channels);
+                    var info=new TextBox { Left=16,Top=211,Width=370,Height=125,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,Text="Sends all default Windows playback including notifications. Yamaha control can wake the receiver and switch inputs. Check both zone levels before connecting." };
+                    var test=new Button { Left=16,Top=349,Width=175,Height=32,Text="Test connection" };
                     test.Click+=delegate {
                         string ip=list.Text.Trim().Split(' ')[0];
                         if(!Valid(ip)) { info.Text="Choose a receiver or enter a private LAN IPv4 address"; return; }
-                        string args="check "+ip+(adapter.SelectedIndex==0?" plain":" yamaha")+(adapter.SelectedIndex==2?" Zone_2":" Main_Zone");
-                        test.Enabled=list.Enabled=adapter.Enabled=false;
+                        string args="check "+ip+(adapter.SelectedIndex==0?" plain":" yamaha")+(adapter.SelectedIndex==2?" Zone_2":" Main_Zone")+" "+channels.SelectedIndex;
+                        test.Enabled=channels.Enabled=list.Enabled=adapter.Enabled=false;
                         info.Text="Checking receiver without changing power, inputs or volume...";
                         System.Threading.ThreadPool.QueueUserWorkItem(delegate {
                             string report;
@@ -128,13 +135,13 @@ namespace EarTap {
                             try {
                                 form.BeginInvoke((Action)delegate {
                                     info.Text=report.Length==0?"Helper failed. Run Install-AirPlay.cmd again.":report;
-                                    test.Enabled=list.Enabled=adapter.Enabled=true;
+                                    test.Enabled=channels.Enabled=list.Enabled=adapter.Enabled=true;
                                 });
                             } catch(InvalidOperationException) {}
                         });
                     };
                     form.Controls.Add(test);
-                    var ok=new Button { Left=211,Top=239,Width=175,Height=32,Text="Save receiver" };
+                    var ok=new Button { Left=211,Top=349,Width=175,Height=32,Text="Save receiver" };
                     var title=new Label { Left=16,Top=12,Width=370,Text="Scanning... or enter receiver IPv4 address" };
                     form.Controls.AddRange(new Control[]{title,list,new Label {Left=16,Top=71,Text="Receiver controls",Width=300},adapter,silence,info,ok});
                     form.AcceptButton=ok;
@@ -142,9 +149,9 @@ namespace EarTap {
                         string ip=list.Text.Trim().Split(' ')[0];
                         if(!Valid(ip)) { title.Text="Choose a receiver or enter a private LAN IPv4 address"; return; }
                         using(var k=Registry.CurrentUser.CreateSubKey(Key)) {
-                            k.SetValue("Host",ip); k.SetValue("Mode",adapter.SelectedIndex); k.SetValue("Quiet",silence.Checked?1:0);
+                            k.SetValue("Pair",channels.SelectedIndex); k.SetValue("Host",ip); k.SetValue("Mode",adapter.SelectedIndex); k.SetValue("Quiet",silence.Checked?1:0);
                         }
-                        host=ip; mode=adapter.SelectedIndex; quiet=silence.Checked; form.Close();
+                        host=ip; pair=channels.SelectedIndex; mode=adapter.SelectedIndex; quiet=silence.Checked; form.Close();
                     };
                     var context=System.Threading.SynchronizationContext.Current;
                     scan.OutputDataReceived+=delegate(object sender,DataReceivedEventArgs e) {
@@ -164,7 +171,7 @@ namespace EarTap {
             if(Busy) { Stop(); return; }
             if(host=="") { Setup(); if(host=="") return; }
             try {
-                var p=NewProcess(host+(mode==0?" plain":" yamaha")+(mode==2?" Zone_2":" Main_Zone"));
+                var p=NewProcess(host+(mode==0?" plain":" yamaha")+(mode==2?" Zone_2":" Main_Zone")+" "+pair);
                 p.OutputDataReceived+=delegate(object sender,DataReceivedEventArgs e) { if(e.Data!=null) lines.Enqueue(e.Data); };
                 error=null; ready=stopping=false;
                 deadline=DateTime.UtcNow.AddSeconds(75);

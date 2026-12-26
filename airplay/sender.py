@@ -1,6 +1,7 @@
 """Classic AirPlay sender, controlled by EarTap over standard I/O."""
 import asyncio
 import audioop
+from array import array
 import ipaddress
 import sys
 import os
@@ -34,10 +35,35 @@ async def discover(host=None):
                             hosts=[host] if host else None, protocol=Protocol.RAOP)
 
 
+def stereo(data, channels, pair=0):
+    """Windows interleaved signed 16-bit PCM. Pair 0 follows common speaker layouts."""
+    if channels < 1 or pair < 0 or pair * 2 > channels:
+        raise ValueError(f"Selected pair unavailable on {channels}-channel output. Select Auto.")
+    if channels == 1:
+        return audioop.tostereo(data, 2, 1, 1)
+    if channels == 2:
+        return data
+    samples = array("h", data)
+    first = max(0, pair - 1) * 2
+    left, right = samples[first::channels], samples[first+1::channels]
+    if not pair and channels in (3, 4, 5, 6, 8):
+        # FL, FR, optional center, optional LFE (excluded), surround pairs.
+        # Keep full level for stereo material on a surround endpoint.
+        if channels != 4:
+            center = audioop.mul(samples[2::channels], 2, 2 ** -0.5)
+            left = audioop.add(left, center, 2)
+            right = audioop.add(right, center, 2)
+        for i in range({3:3, 4:2, 5:3, 6:4, 8:4}[channels], channels, 2):
+            left = audioop.add(left, audioop.mul(samples[i::channels], 2, .5), 2)
+            right = audioop.add(right, audioop.mul(samples[i+1::channels], 2, .5), 2)
+    return audioop.add(audioop.tostereo(left, 2, 1, 0), audioop.tostereo(right, 2, 0, 1), 2)
+
+
 class Loopback:
     duration = 0
 
-    def __init__(self):
+    def __init__(self, pair=0):
+        self.pair = pair
         self.ready = asyncio.Event()
         self.data = bytearray()
         self.lock = threading.Lock()
@@ -51,17 +77,19 @@ class Loopback:
         device = audio.get_default_wasapi_loopback()
         self.rate = int(device["defaultSampleRate"])
         self.channels = int(device["maxInputChannels"])
-        if self.channels not in (1, 2):
-            raise RuntimeError("Select a stereo Windows playback device before connecting")
-        self.stream = audio.open(format=pa.paInt16, channels=self.channels,
-                                 rate=self.rate, input=True, input_device_index=device["index"],
-                                 frames_per_buffer=self.rate // 100, stream_callback=self.capture)
+        self.description = f"{device['name']} / {self.channels} ch / {self.rate} Hz"
+        try:
+            stereo(b"", self.channels, self.pair)
+            self.stream = audio.open(format=pa.paInt16, channels=self.channels,
+                                     rate=self.rate, input=True, input_device_index=device["index"],
+                                     frames_per_buffer=self.rate // 100, stream_callback=self.capture)
+        except Exception as exc:
+            raise RuntimeError(f"{self.description}: {exc}") from exc
         stack.callback(self.stream.close)
 
     def capture(self, data, count, time, flags):
         try:
-            if self.channels == 1:
-                data = audioop.tostereo(data, 2, 1, 1)
+            data = stereo(data, self.channels, self.pair)
             block, self.state = audioop.ratecv(data, 2, 2, self.rate, 44100, self.state)
             with self.lock:
                 self.data.extend(audioop.byteswap(block, 2))
@@ -156,7 +184,14 @@ async def check(host, brand, zone):
         conn.close()
 
 
-async def play(host, receiver, commands):
+async def play(host, receiver, commands, pair=0):
+    with ExitStack() as stack:
+        audio = Loopback(pair)
+        audio.open(stack)
+        await transmit(host, receiver, commands, audio)
+
+
+async def transmit(host, receiver, commands, audio):
     if receiver:
         await receiver.prepare()
     port, properties, source = await endpoint(host, receiver is not None)
@@ -171,47 +206,44 @@ async def play(host, receiver, commands):
             raise RuntimeError(f"AirPlay setup {host}:{port} ({source}): {str(exc) or type(exc).__name__}") from exc
         if (ctx.sample_rate, ctx.channels, ctx.bytes_per_channel) != (44100, 2, 2):
             raise RuntimeError("Receiver requires an unsupported audio format")
-        with ExitStack() as stack:
-            audio = Loopback()
-            audio.open(stack)
-            stream = asyncio.create_task(client.send_audio(audio))
-            try:
-                async with asyncio.timeout(10):
-                    while not audio.ready.is_set():
-                        if stream.done():
-                            await stream
-                            raise RuntimeError("Playback ended during setup")
-                        await asyncio.sleep(.05)
-                if receiver:
-                    await asyncio.sleep(.6)
-                    await receiver.route()
-                emit("READY")
-                failures = 0
-                command = "read"
-                while True:
+        stream = asyncio.create_task(client.send_audio(audio))
+        try:
+            async with asyncio.timeout(10):
+                while not audio.ready.is_set():
                     if stream.done():
                         await stream
-                        raise RuntimeError("AirPlay stream ended")
-                    if not conn.transport or conn.transport.is_closing() or not audio.stream.is_active():
-                        raise RuntimeError("Audio connection lost")
-                    if receiver:
-                        try:
-                            emit("LEVEL", *await receiver.control(command))
-                            failures = 0
-                        except Exception:
-                            failures += 1
-                            if failures >= 3:
-                                raise
-                    elif command == "read":
-                        await asyncio.wait_for(rtsp.exchange("OPTIONS", "*", allow_error=True), 5)
+                        raise RuntimeError("Playback ended during setup")
+                    await asyncio.sleep(.05)
+            if receiver:
+                await asyncio.sleep(.6)
+                await receiver.route()
+            emit("READY")
+            failures = 0
+            command = "read"
+            while True:
+                if stream.done():
+                    await stream
+                    raise RuntimeError("AirPlay stream ended")
+                if not conn.transport or conn.transport.is_closing() or not audio.stream.is_active():
+                    raise RuntimeError("Audio connection lost")
+                if receiver:
                     try:
-                        command = await asyncio.wait_for(commands.get(), 2)
-                    except TimeoutError:
-                        command = "read"
-            finally:
-                stream.cancel()
-                with suppress(asyncio.CancelledError):
-                    await asyncio.wait_for(stream, 4)
+                        emit("LEVEL", *await receiver.control(command))
+                        failures = 0
+                    except Exception:
+                        failures += 1
+                        if failures >= 3:
+                            raise
+                elif command == "read":
+                    await asyncio.wait_for(rtsp.exchange("OPTIONS", "*", allow_error=True), 5)
+                try:
+                    command = await asyncio.wait_for(commands.get(), 2)
+                except TimeoutError:
+                    command = "read"
+        finally:
+            stream.cancel()
+            with suppress(asyncio.CancelledError):
+                await asyncio.wait_for(stream, 4)
     finally:
         client.close()
         conn.close()
@@ -228,8 +260,13 @@ async def run(args):
             emit("FOUND", dev.address, dev.name)
         return
     if args[0] == "check":
-        return await check(*args[1:])
-    host, brand, zone = args
+        with ExitStack() as stack:
+            capture = Loopback(int(args[4]) if len(args)>4 else 0)
+            capture.open(stack)
+            emit("PC", capture.description)
+        return await check(*args[1:4])
+    host, brand, zone = args[:3]
+    pair = int(args[3]) if len(args)>3 else 0
     address(host)
     if zone not in (MAIN, SECOND):
         raise ValueError("Unknown zone")
@@ -251,7 +288,7 @@ async def run(args):
         loop.call_soon_threadsafe(stop.set)
 
     threading.Thread(target=listen, daemon=True).start()
-    task = asyncio.create_task(play(host, receiver, commands))
+    task = asyncio.create_task(play(host, receiver, commands, pair))
     waiter = asyncio.create_task(stop.wait())
     try:
         await asyncio.wait((task, waiter), return_when=asyncio.FIRST_COMPLETED)
