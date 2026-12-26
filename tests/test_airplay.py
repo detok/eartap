@@ -2,6 +2,7 @@ import asyncio
 import re
 import sys
 import unittest
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch, AsyncMock
@@ -77,7 +78,41 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             sender.address("8.8.8.8")
 
+    async def test_missing_discovery(self):
+        host = "192.168.1.7"
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sender, "port_file", return_value=Path(tmp)/"cache"):
+            with patch.object(sender, "discover", AsyncMock(return_value=[])):
+                self.assertEqual(await sender.endpoint(host, True), (5000, {}, "default port"))
+                device = SimpleNamespace(address=host, get_service=lambda _: SimpleNamespace(port=6600))
+                sender.remember(device)
+                self.assertEqual(await sender.endpoint(host, True), (6600, {}, "saved port"))
+                with self.assertRaises(RuntimeError):
+                    await sender.endpoint(host, False)
+
+    async def test_timeout_retry(self):
+        mock = AsyncMock(side_effect=[TimeoutError(), "connected"])
+        with patch.object(sender, "http_connect", mock), patch.object(asyncio, "sleep", AsyncMock()):
+            self.assertEqual(await sender.connect("192.168.1.5", 5000, "default port"), "connected")
+            self.assertEqual(mock.await_count, 2)
+
+    async def test_check_read_only(self):
+        avr = MockYamaha()
+        with patch.dict(sender.ADAPTERS, {"yamaha": lambda host, zone: avr}), \
+             patch.object(sender, "endpoint", AsyncMock(return_value=(5000, {}, "default port"))), \
+             patch.object(sender, "connect", AsyncMock(side_effect=RuntimeError("offline"))):
+            with self.assertRaisesRegex(RuntimeError, "offline"):
+                await sender.check(avr.host, "yamaha", SECOND)
+            self.assertFalse(avr.started)
+            self.assertFalse(avr.before)
+            self.assertFalse(avr.muted_main)
+
     async def test_stream(self):
+        await self.simulate(None)
+
+    async def test_legacy_stream(self):
+        await self.simulate(AsyncMock())
+
+    async def simulate(self, receiver):
         loop = asyncio.get_running_loop()
         udp, sink = await loop.create_datagram_endpoint(AudioSink, local_addr=("127.0.0.1", 0))
         port = udp.get_extra_info("sockname")[1]
@@ -113,10 +148,10 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             audio.capture(bytes.fromhex("34127856") * 4000, 4000, None, 0)
 
         with patch.object(sender, "discover", AsyncMock(return_value=[device])), patch.object(sender.Loopback, "open", fake_capture):
-            task = asyncio.create_task(sender.play("127.0.0.1", None, asyncio.Queue()))
+            task = asyncio.create_task(sender.play("127.0.0.1", receiver, asyncio.Queue()))
             try:
                 await asyncio.wait_for(sink.received.wait(), 3)
-                await asyncio.sleep(.15)
+                await asyncio.sleep(.8 if receiver else .15)
             finally:
                 task.cancel()
                 try:
@@ -126,6 +161,10 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                 udp.close()
                 server.close()
                 await server.wait_closed()
+        if receiver:
+            self.assertNotIn("GET", methods)
+            self.assertNotIn("POST", methods)
+            receiver.route.assert_awaited_once()
         for method in ("ANNOUNCE", "SETUP", "RECORD", "TEARDOWN"):
             self.assertIn(method, methods)
 

@@ -5,6 +5,7 @@ import ipaddress
 import sys
 import os
 import threading
+from pathlib import Path
 from contextlib import ExitStack, suppress
 
 import pyatv
@@ -81,18 +82,92 @@ class Loopback:
         return block.ljust(length, b"\0")
 
 
+def port_file(host):
+    return Path(__file__).with_name("raop-" + address(host) + ".port")
+
+
+def remember(device):
+    service = device.get_service(Protocol.RAOP)
+    if service and 0 < service.port <= 65535:
+        with suppress(OSError, ValueError):
+            port_file(str(device.address)).write_text(str(service.port), encoding="ascii")
+    return service
+
+
+async def endpoint(host, yamaha):
+    for target in (host, None):
+        try:
+            devices = await asyncio.wait_for(discover(target), 5)
+        except OSError:
+            continue
+        for device in devices:
+            if str(device.address) == host:
+                service = remember(device)
+                if service:
+                    return service.port, service.properties, "discovered"
+    if not yamaha:
+        raise RuntimeError("No AirPlay discovery reply from " + host)
+    # Only try a direct connection after Yamaha XML control has confirmed the host.
+    with suppress(OSError, ValueError):
+        port = int(port_file(host).read_text(encoding="ascii"))
+        if 0 < port <= 65535:
+            return port, {}, "saved port"
+    return 5000, {}, "default port"
+
+
+class YamahaSession(RtspSession):
+    # Legacy receivers may ignore the optional Apple /info and /feedback HTTP calls.
+    async def info(self):
+        return {}
+
+
+class YamahaV1(airplayv1.AirPlayV1):
+    async def start_feedback(self):
+        pass
+
+
+async def connect(host, port, source):
+    for attempt in range(2):
+        try:
+            return await asyncio.wait_for(http_connect(host, port), 4)
+        except OSError as exc:
+            if attempt:
+                detail = "timed out" if isinstance(exc, TimeoutError) else str(exc)
+                raise RuntimeError(f"AirPlay TCP {host}:{port} ({source}) {detail}") from exc
+            await asyncio.sleep(1)
+
+
+async def check(host, brand, zone):
+    address(host)
+    if brand != "plain":
+        receiver = ADAPTERS[brand](host, zone)
+        for name in ([MAIN, SECOND] if zone == SECOND else [MAIN]):
+            state = await receiver.status(name)
+            emit("Yamaha", name, state.findtext("Power_Control/Power"))
+    port, _, source = await endpoint(host, brand != "plain")
+    conn = await connect(host, port, source)
+    try:
+        reply = await asyncio.wait_for(RtspSession(conn).exchange("OPTIONS", "*", allow_error=True), 5)
+        emit("AirPlay", source, port, "RTSP response", reply.code)
+    except Exception as exc:
+        raise RuntimeError(f"AirPlay TCP {port} open, OPTIONS failed: {exc or type(exc).__name__}") from exc
+    finally:
+        conn.close()
+
+
 async def play(host, receiver, commands):
     if receiver:
         await receiver.prepare()
-    devices = await discover(host) or await discover()
-    service = next((d.get_service(Protocol.RAOP) for d in devices if str(d.address) == host), None)
-    if service is None:
-        raise RuntimeError("AirPlay not found. Check receiver power, network standby and LAN.")
-    conn = await asyncio.wait_for(http_connect(host, service.port), 5)
-    rtsp, ctx = RtspSession(conn), StreamContext()
-    client = StreamClient(rtsp, ctx, airplayv1.AirPlayV1(ctx, rtsp), Settings())
+    port, properties, source = await endpoint(host, receiver is not None)
+    conn = await connect(host, port, source)
+    rtsp, ctx = (YamahaSession if receiver else RtspSession)(conn), StreamContext()
+    protocol = YamahaV1 if receiver else airplayv1.AirPlayV1
+    client = StreamClient(rtsp, ctx, protocol(ctx, rtsp), Settings())
     try:
-        await asyncio.wait_for(client.initialize(service.properties), 10)
+        try:
+            await asyncio.wait_for(client.initialize(properties), 12)
+        except Exception as exc:
+            raise RuntimeError(f"AirPlay setup {host}:{port} ({source}): {str(exc) or type(exc).__name__}") from exc
         if (ctx.sample_rate, ctx.channels, ctx.bytes_per_channel) != (44100, 2, 2):
             raise RuntimeError("Receiver requires an unsupported audio format")
         with ExitStack() as stack:
@@ -144,8 +219,11 @@ async def play(host, receiver, commands):
 async def run(args):
     if args == ["scan"]:
         for dev in await discover():
+            remember(dev)
             emit("FOUND", dev.address, dev.name)
         return
+    if args[0] == "check":
+        return await check(*args[1:])
     host, brand, zone = args
     address(host)
     if zone not in (MAIN, SECOND):
@@ -174,8 +252,13 @@ async def run(args):
         await asyncio.wait((task, waiter), return_when=asyncio.FIRST_COMPLETED)
         if not task.done():
             task.cancel()
-        with suppress(asyncio.CancelledError):
+        try:
             await task
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:
+            emit("ERROR", str(exc) or "AirPlay playback: " + type(exc).__name__)
+            raise SystemExit(1) from exc
     finally:
         waiter.cancel()
         emit("ENDING")

@@ -72,6 +72,31 @@ namespace EarTap {
                     adapter.SelectedIndex=mode;
                     var silence=new CheckBox { Left=16,Top=128,Width=365,Text="Mute PC speakers while streaming",Checked=quiet };
                     var info=new Label { Left=16,Top=159,Width=370,Height=65,Text="Sends all default Windows playback including notifications. Yamaha control can wake the receiver and switch inputs. Check both zone levels before connecting." };
+                    var test=new Button { Left=16,Top=239,Width=175,Height=32,Text="Test connection" };
+                    test.Click+=delegate {
+                        string ip=list.Text.Trim().Split(' ')[0];
+                        if(!Valid(ip)) { info.Text="Choose a receiver or enter a private LAN IPv4 address"; return; }
+                        string args="check "+ip+(adapter.SelectedIndex==0?" plain":" yamaha")+(adapter.SelectedIndex==2?" Zone_2":" Main_Zone");
+                        test.Enabled=list.Enabled=adapter.Enabled=false;
+                        info.Text="Checking receiver without changing power, inputs or volume...";
+                        System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+                            string report;
+                            try {
+                                using(var probe=NewProcess(args)) {
+                                    probe.Start();
+                                    if(!probe.WaitForExit(35000)) { probe.Kill(); report="Connection test timed out."; }
+                                    else report=probe.StandardOutput.ReadToEnd().Trim();
+                                }
+                            } catch(Exception ex) { report=ex.Message; }
+                            try {
+                                form.BeginInvoke((Action)delegate {
+                                    info.Text=report.Length==0?"Helper failed. Run Install-AirPlay.cmd again.":report;
+                                    test.Enabled=list.Enabled=adapter.Enabled=true;
+                                });
+                            } catch(InvalidOperationException) {}
+                        });
+                    };
+                    form.Controls.Add(test);
                     var ok=new Button { Left=211,Top=239,Width=175,Height=32,Text="Save receiver" };
                     var title=new Label { Left=16,Top=12,Width=370,Text="Scanning... or enter receiver IPv4 address" };
                     form.Controls.AddRange(new Control[]{title,list,new Label {Left=16,Top=71,Text="Receiver controls",Width=300},adapter,silence,info,ok});
@@ -105,7 +130,7 @@ namespace EarTap {
                 var p=NewProcess(host+(mode==0?" plain":" yamaha")+(mode==2?" Zone_2":" Main_Zone"));
                 p.OutputDataReceived+=delegate(object sender,DataReceivedEventArgs e) { if(e.Data!=null) lines.Enqueue(e.Data); };
                 error=null; ready=stopping=false;
-                deadline=DateTime.UtcNow.AddSeconds(45);
+                deadline=DateTime.UtcNow.AddSeconds(75);
                 p.Start(); child=p; poll.Start(); p.BeginOutputReadLine();
             } catch(Exception e) { Stop(); Warn(e.Message); }
         }
@@ -132,7 +157,7 @@ namespace EarTap {
             if(done) child.WaitForExit();
             string line;
             while(lines.TryDequeue(out line)) {
-                if(line.StartsWith("ERROR ")) error=line.Substring(6);
+                if(line.StartsWith("ERROR ")) error=(error==null?"":error+" / ")+line.Substring(6);
                 if(line=="ENDING") Stop();
                 if(line=="READY" && !stopping && !done) {
                     ready=true;

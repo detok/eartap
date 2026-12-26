@@ -26,11 +26,21 @@ class Yamaha:
             if root.tag != "YAMAHA_AV" or root.get("RC") != "0":
                 raise RuntimeError(f"Yamaha rejected {zone} command (RC {root.get('RC')})")
             return root
+        except (OSError, http.client.HTTPException) as exc:
+            detail = "timed out" if isinstance(exc, TimeoutError) else str(exc)
+            raise ConnectionError(f"Yamaha {zone} {method} at {self.host}:80 {detail}. Check IP and Network Standby.") from exc
         finally:
             conn.close()
 
     async def status(self, zone):
-        xml = await asyncio.to_thread(self.post, zone, "<Basic_Status>GetParam</Basic_Status>", "GET")
+        for attempt in range(2):
+            try:
+                xml = await asyncio.to_thread(self.post, zone, "<Basic_Status>GetParam</Basic_Status>", "GET")
+                break
+            except ConnectionError:
+                if attempt:
+                    raise
+                await asyncio.sleep(.5)
         basic = xml.find(zone + "/Basic_Status")
         if basic is None or basic.findtext("Power_Control/Power") not in ("On", "Standby"):
             raise RuntimeError("No Yamaha status for " + zone)
