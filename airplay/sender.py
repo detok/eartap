@@ -8,6 +8,7 @@ import os
 import threading
 from pathlib import Path
 from contextlib import ExitStack, suppress
+from concurrent.futures import ThreadPoolExecutor
 
 import pyatv
 from pyatv.const import Protocol
@@ -184,11 +185,54 @@ async def check(host, brand, zone):
         conn.close()
 
 
+class DefaultPlayback:
+    """Keep the RAOP clock running while WASAPI reopens on the new endpoint."""
+    duration = 0
+
+    def __init__(self, pair):
+        self.pair = pair
+        self.ready = asyncio.Event()
+        self.source = None
+        self.stack = ExitStack()
+        self.worker = ThreadPoolExecutor(max_workers=1)
+
+    def replace(self):
+        self.stack.close()
+        source = Loopback(self.pair)
+        source.open(self.stack)
+        return source
+
+    async def follow(self):
+        self.source = None
+        for attempt in range(3):
+            try:
+                self.source = await asyncio.get_running_loop().run_in_executor(self.worker, self.replace)
+                return
+            except (OSError, LookupError, RuntimeError):
+                if attempt == 2:
+                    raise
+                await asyncio.sleep(.5)
+
+    async def readframes(self, count):
+        if self.source is None:
+            return bytes(count * 4)
+        self.ready.set()
+        return await self.source.readframes(count)
+
+    def close(self):
+        try:
+            self.worker.submit(self.stack.close).result()
+        finally:
+            self.worker.shutdown()
+
+
 async def play(host, receiver, commands, pair=0):
-    with ExitStack() as stack:
-        audio = Loopback(pair)
-        audio.open(stack)
+    audio = DefaultPlayback(pair)
+    try:
+        await audio.follow()
         await transmit(host, receiver, commands, audio)
+    finally:
+        audio.close()
 
 
 async def transmit(host, receiver, commands, audio):
@@ -224,8 +268,17 @@ async def transmit(host, receiver, commands, audio):
                 if stream.done():
                     await stream
                     raise RuntimeError("AirPlay stream ended")
-                if not conn.transport or conn.transport.is_closing() or not audio.stream.is_active():
+                if not conn.transport or conn.transport.is_closing():
                     raise RuntimeError("Audio connection lost")
+                try:
+                    active = audio.source.stream.is_active()
+                except OSError:
+                    active = False
+                if command == "follow" or not active:
+                    await audio.follow()
+                    emit("FOLLOWED")
+                    if command == "follow":
+                        command = "read"
                 if receiver:
                     try:
                         emit("LEVEL", *await receiver.control(command))
@@ -273,6 +326,12 @@ async def run(args):
     receiver = None if brand == "plain" else ADAPTERS[brand](host, zone)
     loop, commands, stop = asyncio.get_running_loop(), asyncio.Queue(8), asyncio.Event()
 
+    def enqueue(command):
+        if command == "follow" and commands.full():
+            commands.get_nowait()
+        if not commands.full():
+            commands.put_nowait(command)
+
     def listen():
         pending = b""
         while True:
@@ -283,8 +342,8 @@ async def run(args):
             *lines, pending = pending.split(b"\n")
             for line in lines:
                 command = line.strip().decode("ascii", "ignore")
-                if command in ("up", "down", "mute"):
-                    loop.call_soon_threadsafe(lambda c=command: None if commands.full() else commands.put_nowait(c))
+                if command in ("up", "down", "mute", "follow"):
+                    loop.call_soon_threadsafe(enqueue, command)
         loop.call_soon_threadsafe(stop.set)
 
     threading.Thread(target=listen, daemon=True).start()

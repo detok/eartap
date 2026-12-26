@@ -412,7 +412,7 @@ namespace EarTap {
             tray.MouseClick+=delegate(object sender,MouseEventArgs args) { if(args.Button==MouseButtons.Left) ShowVolume(); else if(args.Button==MouseButtons.Middle) Change(null); };
             timer=new System.Windows.Forms.Timer { Interval=1000 }; timer.Tick+=delegate { if(++ticks%5==0) RefreshState(); PollProjection(); PollUpdates(); }; timer.Start();
             Populate(); RefreshState(); UpdateProjectionStatus(SafeProjection());
-            if(String.IsNullOrEmpty(selectedId)) ShowHint();
+            // AirPlay follows Windows playback without requiring a recording input.
         }
         void ChangeChannel() {
             if(checkingUpdate) return;

@@ -14,7 +14,8 @@ namespace EarTap {
         readonly Timer poll = new Timer { Interval=200 };
         readonly ConcurrentQueue<string> lines = new ConcurrentQueue<string>();
         Process child;
-        string host="", output, error;
+        string host="", output, error, playback;
+        int missingPlayback;
         int mode, pair;
         bool quiet=true, ready, stopping;
         DateTime deadline;
@@ -171,6 +172,7 @@ namespace EarTap {
             if(Busy) { Stop(); return; }
             if(host=="") { Setup(); if(host=="") return; }
             try {
+                playback=Audio.Playback(); missingPlayback=0;
                 var p=NewProcess(host+(mode==0?" plain":" yamaha")+(mode==2?" Zone_2":" Main_Zone")+" "+pair);
                 p.OutputDataReceived+=delegate(object sender,DataReceivedEventArgs e) { if(e.Data!=null) lines.Enqueue(e.Data); };
                 error=null; ready=stopping=false;
@@ -179,7 +181,7 @@ namespace EarTap {
             } catch(Exception e) { Stop(); Warn(e.Message); }
         }
         void Restore() {
-            if(output==null) return;
+            if(String.IsNullOrEmpty(output)) { output=null; return; }
             try { Audio.Mute(output,false); }
             catch { Warn("Could not restore the previous playback device. Check Windows mute."); }
             output=null;
@@ -188,6 +190,25 @@ namespace EarTap {
             if(!ready || stopping) return;
             try { child.StandardInput.WriteLine(value); }
             catch { Stop(); }
+        }
+        void FollowPlayback() {
+            string id;
+            try { id=Audio.Playback(); missingPlayback=0; }
+            catch {
+                if(++missingPlayback>=20) { error="Windows has no default playback device."; Stop(); }
+                return;
+            }
+            if(!String.Equals(playback,id,StringComparison.OrdinalIgnoreCase)) {
+                Restore();
+                playback=id;
+                Command("follow");
+            }
+            if(quiet && output==null && !stopping) {
+                try {
+                    if(!Audio.Mute(id,null)) { Audio.Mute(id,true); output=id; }
+                    else output=""; // Respect devices already muted before EarTap.
+                } catch(Exception ex) { error=ex.Message; Stop(); }
+            }
         }
         void Stop() {
             if(!Busy || stopping) return;
@@ -205,10 +226,6 @@ namespace EarTap {
                 if(line=="ENDING") Stop();
                 if(line=="READY" && !stopping && !done) {
                     ready=true;
-                    if(quiet) try {
-                        string id=Audio.Playback();
-                        if(!Audio.Mute(id,null)) { Audio.Mute(id,true); output=id; }
-                    } catch(Exception ex) { error=ex.Message; Stop(); }
                 }
                 if(line.StartsWith("LEVEL ") && ready) {
                     string[] fields=line.Split(' ');
@@ -221,6 +238,7 @@ namespace EarTap {
                 }
             }
             if(!done) {
+                if(ready) FollowPlayback();
                 if(!ready && DateTime.UtcNow>deadline) {
                     error="AirPlay timed out. Check receiver power and network settings.";
                     if(stopping) { try { child.Kill(); } catch {} } else Stop();

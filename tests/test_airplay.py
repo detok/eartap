@@ -133,6 +133,27 @@ class Tests(unittest.IsolatedAsyncioTestCase):
     async def test_stream(self):
         await self.simulate(None)
 
+    async def test_follow_default(self):
+        endpoints = iter([(2, 48000), (8, 44100)])
+        closed = []
+
+        def open_device(audio, stack):
+            audio.channels, audio.rate = next(endpoints)
+            stack.callback(closed.append, audio.channels)
+            audio.data.extend(bytes([audio.channels])*4)
+
+        with patch.object(sender.Loopback, "open", open_device):
+            playback = sender.DefaultPlayback(0)
+            try:
+                await playback.follow()
+                self.assertEqual(await playback.readframes(1), bytes([2])*4)
+                await playback.follow()
+                self.assertEqual(closed, [2])
+                self.assertEqual(await playback.readframes(1), bytes([8])*4)
+            finally:
+                playback.close()
+        self.assertEqual(closed, [2, 8])
+
     async def test_legacy_stream(self):
         await self.simulate(AsyncMock())
 
