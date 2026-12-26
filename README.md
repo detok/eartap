@@ -6,6 +6,24 @@
 
 A lightweight Windows system tray utility for toggling audio input monitoring without interrupting normal system audio.
 
+## AirPlay preview for Windows
+
+This branch adds an optional live stream of the **default playback device**. It includes browser audio, podcasts, games and notifications. It does not need a recording input. Existing monitoring and projection shortcuts are independent.
+
+1. Exit EarTap from the tray. Extract the source ZIP to a folder you can keep.
+2. Run **Install-AirPlay.cmd**. It builds a portable copy, creates a local Python environment, downloads pyatv and PyAudioWPatch with their dependencies, and runs tests. If needed, install 64-bit Python 3.12 with `winget install -e --id Python.Python.3.12 --scope user` and rerun setup. The ordinary Install.cmd does not include the helper.
+3. Start with low receiver levels. Left-click the headphones, choose **Settings**, and pick a discovered device or enter its private IPv4 address. The address is saved locally. A DHCP reservation helps keep it stable. Discovery requires mDNS and a trusted LAN. A manual IP still requires the receiver to respond to AirPlay service discovery.
+4. Choose **AirPlay only** for basic playback, **Yamaha - Main zone** for receiver control, or **Yamaha - Zone 2** if the other room is wired to that zone. Network Standby must be enabled to wake a compatible Yamaha from standby. Zone 2 requires a working second zone with variable volume for level control.
+5. Select **Send to receiver**. While connected, the Yamaha controls show the active zone's level and mute state, with 1 dB steps. EarTap limits upward adjustments to -20 dB. This does not reduce a higher existing volume. **Back to PC** disconnects. To start the preview again use **dist/EarTap.exe**. Exit before returning to the regular installation.
+
+### Behavior and limits
+
+- Classic AirPlay (RAOP, unpaired stereo L16 at 44.1 kHz) only. AirPlay 2-only, password-protected and ALAC-only receivers are unsupported. The sender uses unencrypted local audio and the legacy Yamaha XML API over HTTP. Use only on a trusted network. There is a playback delay. No recording is saved.
+- Windows WASAPI loopback captures the default mono or stereo mix. Apps using exclusive, protected or separate outputs may be inaudible. Disconnect before changing output devices. If your driver silences loopback with the PC mute option, disable that option and turn down the physical speakers.
+- Yamaha Zone 2 uses Main for AirPlay too. It can interrupt other playback. EarTap requests Main mute and tries to restore prior inputs, Main mute and zones it powered on when disconnected. Volume and mute changes you make on the selected zone persist. A crash, device loss or network failure can prevent cleanup. Check Windows mute and both receiver zones if interrupted.
+- This is a hardware-test preview. To check it, play a podcast, try the physical remote and flyout controls, disconnect and verify both zones, then repeat with an unplugged network cable to check recovery. Do not rely on automatic recovery until verified with your equipment.
+- Other receivers can implement the adapter methods in `airplay/receivers.py` and register a matching mode in `src/AirPlay.cs`. Keep receiver commands separate from the sender. Run `Test.cmd` and `dist\\airplay\\env\\Scripts\\python.exe tests\\test_airplay.py` before testing on hardware.
+
 ## Why EarTap?
 
 Switching your monitor between your PC and game console? If the monitor's audio output goes into your computer's line-in, you shouldn't have to dig through Windows sound settings every time. EarTap puts the **Listen to this device** switch in your notification area.
@@ -19,7 +37,7 @@ Switching your monitor between your PC and game console? If the monitor's audio 
 - Optional startup with Windows.
 - Optional AutoSwitch: follow Windows Win+P projection modes.
 - Green icon = on, gray = off, amber = unavailable or no input selected.
-- No recording, extra audio loopback stream or telemetry. Update checks contact GitHub only.
+- Standard monitoring uses no recording, extra loopback stream or telemetry. The optional AirPlay preview uses loopback only when streaming.
 
 ## Install
 
@@ -89,3 +107,4 @@ Bug reports and pull requests are welcome. Include your Windows version, sound c
 [MIT](LICENSE). Free to use, modify and distribute under the license terms.
 
 Made for people who just want to hear their stuff.
+

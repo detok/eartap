@@ -1,0 +1,134 @@
+import asyncio
+import re
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch, AsyncMock
+from xml.etree import ElementTree as ET
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "airplay"))
+import sender
+from receivers import Yamaha, MAIN, SECOND
+
+
+class MockYamaha(Yamaha):
+    def __init__(self):
+        super().__init__("192.168.1.7", SECOND)
+        self.zones = {z: ET.fromstring(f"""<YAMAHA_AV RC="0"><{z}><Basic_Status>
+          <Power_Control><Power>Standby</Power></Power_Control>
+          <Volume><Mute>Off</Mute><Lvl><Val>-210</Val><Exp>1</Exp><Unit>dB</Unit></Lvl></Volume>
+          <Input><Input_Sel>HDMI1</Input_Sel></Input></Basic_Status></{z}></YAMAHA_AV>""")
+                      for z in (MAIN, SECOND)}
+
+    def post(self, zone, body, method):
+        if method == "PUT":
+            xml = ET.fromstring(body)
+            for node in xml.iter():
+                if not len(node):
+                    self.zones[zone].find(".//" + node.tag).text = node.text
+        return ET.fromstring(ET.tostring(self.zones[zone]))
+
+
+class AudioSink(asyncio.DatagramProtocol):
+    def __init__(self):
+        self.received = asyncio.Event()
+
+    def datagram_received(self, data, addr):
+        if len(data) == 1420 and data[12:16] == bytes.fromhex("12345678"):
+            self.received.set()
+
+
+class Tests(unittest.IsolatedAsyncioTestCase):
+    async def test_yamaha(self):
+        avr = MockYamaha()
+        await avr.prepare()
+        self.assertEqual((await avr.status(MAIN)).findtext("Volume/Mute"), "On")
+        await avr.route()
+        self.assertEqual(await avr.control("up"), (-200, "Off"))
+        self.assertEqual(await avr.control("up"), (-200, "Off"))
+        self.assertEqual(await avr.control("down"), (-210, "Off"))
+        self.assertEqual(await avr.control("mute"), (-210, "On"))
+        await avr.restore()
+        for zone in (MAIN, SECOND):
+            basic = await avr.status(zone)
+            self.assertEqual(basic.findtext("Power_Control/Power"), "Standby")
+            self.assertEqual(basic.findtext("Input/Input_Sel"), "HDMI1")
+        self.assertEqual((await avr.status(MAIN)).findtext("Volume/Mute"), "Off")
+
+    async def test_no_override(self):
+        avr = MockYamaha()
+        await avr.prepare()
+        await avr.route()
+        await avr.put(SECOND, "Input/Input_Sel", "TUNER")
+        with self.assertRaises(RuntimeError):
+            await avr.control("mute")
+        await avr.restore()
+        self.assertEqual((await avr.status(SECOND)).findtext("Input/Input_Sel"), "TUNER")
+        self.assertEqual((await avr.status(SECOND)).findtext("Power_Control/Power"), "On")
+
+    async def test_resample(self):
+        audio = sender.Loopback()
+        audio.rate, audio.channels = 48000, 2
+        for _ in range(100):
+            audio.capture(bytes(480*4), 480, None, 0)
+        self.assertEqual(len(audio.data), 44100)
+        self.assertEqual(len(await audio.readframes(352)), 1408)
+        with self.assertRaises(ValueError):
+            sender.address("8.8.8.8")
+
+    async def test_stream(self):
+        loop = asyncio.get_running_loop()
+        udp, sink = await loop.create_datagram_endpoint(AudioSink, local_addr=("127.0.0.1", 0))
+        port = udp.get_extra_info("sockname")[1]
+        methods = []
+
+        async def handle(reader, writer):
+            try:
+                while True:
+                    request = (await reader.readuntil(b"\r\n\r\n")).decode()
+                    size = re.search(r"Content-Length: (\d+)", request, re.I)
+                    if size:
+                        await reader.readexactly(int(size[1]))
+                    methods.append(request.split()[0])
+                    seq = re.search(r"CSeq: (\d+)", request, re.I)[1]
+                    code = "404 Not Found" if methods[-1] in ("GET", "POST") else "200 OK"
+                    reply = f"RTSP/1.0 {code}\r\nCSeq: {seq}\r\nSession: 42\r\n"
+                    if methods[-1] == "SETUP":
+                        reply += f"Transport: RTP/AVP/UDP;unicast;server_port={port};control_port={port};timing_port={port}\r\n"
+                    writer.write((reply + "Content-Length: 0\r\n\r\n").encode())
+                    await writer.drain()
+            except asyncio.IncompleteReadError:
+                pass
+            finally:
+                writer.close()
+
+        server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        service = SimpleNamespace(port=server.sockets[0].getsockname()[1], properties={})
+        device = SimpleNamespace(address="127.0.0.1", get_service=lambda _: service)
+
+        def fake_capture(audio, stack):
+            audio.rate, audio.channels = 44100, 2
+            audio.stream = SimpleNamespace(is_active=lambda: True)
+            audio.capture(bytes.fromhex("34127856") * 4000, 4000, None, 0)
+
+        with patch.object(sender, "discover", AsyncMock(return_value=[device])), patch.object(sender.Loopback, "open", fake_capture):
+            task = asyncio.create_task(sender.play("127.0.0.1", None, asyncio.Queue()))
+            try:
+                await asyncio.wait_for(sink.received.wait(), 3)
+                await asyncio.sleep(.15)
+            finally:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                udp.close()
+                server.close()
+                await server.wait_closed()
+        for method in ("ANNOUNCE", "SETUP", "RECORD", "TEARDOWN"):
+            self.assertIn(method, methods)
+
+
+if __name__ == "__main__":
+    unittest.main()

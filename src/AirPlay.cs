@@ -1,0 +1,172 @@
+using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Net;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace EarTap {
+    sealed class AirPlay : IDisposable {
+        const string Key = @"Software\EarTap\AirPlay";
+        readonly string root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"airplay");
+        readonly Timer poll = new Timer { Interval=200 };
+        readonly ConcurrentQueue<string> lines = new ConcurrentQueue<string>();
+        Process child;
+        string host="", output, error;
+        int mode;
+        bool quiet=true, ready, stopping;
+        DateTime deadline;
+        public Action<string> Warn;
+        public bool Busy { get { return child!=null; } }
+        public string Level="--", Mute="Mute";
+        public bool Adjustable, CanMute;
+        public string Caption {
+            get {
+                if(stopping) return "Disconnecting...";
+                if(Busy) return ready ? "Back to PC" : "Cancel connection";
+                return host=="" ? "Set up AirPlay..." : "Send to receiver";
+            }
+        }
+        public string Target {
+            get {
+                if(host=="") return "AirPlay  /  Windows playback";
+                return new[]{"AirPlay","Yamaha Main","Yamaha Zone 2"}[mode]+"  /  "+host;
+            }
+        }
+        public AirPlay() {
+            using(var k=Registry.CurrentUser.OpenSubKey(Key)) if(k!=null) {
+                host=k.GetValue("Host","") as string;
+                if(!Valid(host)) host="";
+                mode=Math.Max(0,Math.Min(2,Convert.ToInt32(k.GetValue("Mode",0))));
+                quiet=Convert.ToInt32(k.GetValue("Quiet",1))!=0;
+            }
+            poll.Tick+=delegate { Tick(); };
+        }
+        static bool Valid(string value) {
+            IPAddress ip;
+            if(!IPAddress.TryParse(value,out ip) || ip.ToString()!=value) return false;
+            byte[] b=ip.GetAddressBytes();
+            return b.Length==4 && (b[0]==10 || (b[0]==192 && b[1]==168) || (b[0]==172 && b[1]>=16 && b[1]<=31));
+        }
+        Process NewProcess(string args) {
+            string exe=Path.Combine(root,@"env\Scripts\python.exe");
+            if(!File.Exists(exe) || !File.Exists(Path.Combine(root,"sender.py")))
+                throw new Exception("Exit EarTap and run Install-AirPlay.cmd from the AirPlay source folder first.");
+            return new Process { StartInfo=new ProcessStartInfo(exe,"-u -X utf8 sender.py "+args) {
+                WorkingDirectory=root, UseShellExecute=false, CreateNoWindow=true,
+                RedirectStandardInput=true, RedirectStandardOutput=true, StandardOutputEncoding=System.Text.Encoding.UTF8
+            }};
+        }
+        public void Setup() {
+            if(Busy) return;
+            try {
+                using(var scan=NewProcess("scan"))
+                using(var form=new Form { Text="EarTap  /  AirPlay output", ClientSize=new Size(404,288),
+                    FormBorderStyle=FormBorderStyle.FixedDialog, MaximizeBox=false, MinimizeBox=false,
+                    StartPosition=FormStartPosition.CenterScreen, TopMost=true, AutoScaleMode=AutoScaleMode.Dpi }) {
+                    var list=new ComboBox { Left=16,Top=36,Width=370,Text=host };
+                    var adapter=new ComboBox { Left=16,Top=95,Width=370,DropDownStyle=ComboBoxStyle.DropDownList };
+                    adapter.Items.AddRange(new object[]{"AirPlay only","Yamaha - Main zone","Yamaha - Zone 2 (mutes Main during playback)"});
+                    adapter.SelectedIndex=mode;
+                    var silence=new CheckBox { Left=16,Top=128,Width=365,Text="Mute PC speakers while streaming",Checked=quiet };
+                    var info=new Label { Left=16,Top=159,Width=370,Height=65,Text="Sends all default Windows playback including notifications. Yamaha control can wake the receiver and switch inputs. Check both zone levels before connecting." };
+                    var ok=new Button { Left=211,Top=239,Width=175,Height=32,Text="Save receiver" };
+                    var title=new Label { Left=16,Top=12,Width=370,Text="Scanning... or enter receiver IPv4 address" };
+                    form.Controls.AddRange(new Control[]{title,list,new Label {Left=16,Top=71,Text="Receiver controls",Width=300},adapter,silence,info,ok});
+                    form.AcceptButton=ok;
+                    ok.Click+=delegate {
+                        string ip=list.Text.Trim().Split(' ')[0];
+                        if(!Valid(ip)) { title.Text="Choose a receiver or enter a private LAN IPv4 address"; return; }
+                        using(var k=Registry.CurrentUser.CreateSubKey(Key)) {
+                            k.SetValue("Host",ip); k.SetValue("Mode",adapter.SelectedIndex); k.SetValue("Quiet",silence.Checked?1:0);
+                        }
+                        host=ip; mode=adapter.SelectedIndex; quiet=silence.Checked; form.Close();
+                    };
+                    var context=System.Threading.SynchronizationContext.Current;
+                    scan.OutputDataReceived+=delegate(object sender,DataReceivedEventArgs e) {
+                        context.Post(delegate {
+                        if(form.IsDisposed) return;
+                        if(e.Data==null) title.Text="Select a receiver or enter its IPv4 address";
+                        else if(e.Data.StartsWith("FOUND ")) list.Items.Add(e.Data.Substring(6));
+                        },null);
+                    };
+                    form.Shown+=delegate { scan.Start(); scan.BeginOutputReadLine(); };
+                    form.ShowDialog();
+                    if(!scan.HasExited) scan.Kill();
+                }
+            } catch(Exception e) { MessageBox.Show(e.Message,"EarTap AirPlay"); }
+        }
+        public void Toggle() {
+            if(Busy) { Stop(); return; }
+            if(host=="") { Setup(); if(host=="") return; }
+            try {
+                var p=NewProcess(host+(mode==0?" plain":" yamaha")+(mode==2?" Zone_2":" Main_Zone"));
+                p.OutputDataReceived+=delegate(object sender,DataReceivedEventArgs e) { if(e.Data!=null) lines.Enqueue(e.Data); };
+                error=null; ready=stopping=false;
+                deadline=DateTime.UtcNow.AddSeconds(45);
+                p.Start(); child=p; poll.Start(); p.BeginOutputReadLine();
+            } catch(Exception e) { Stop(); Warn(e.Message); }
+        }
+        void Restore() {
+            if(output==null) return;
+            try { Audio.Mute(output,false); }
+            catch { Warn("Could not restore the previous playback device. Check Windows mute."); }
+            output=null;
+        }
+        public void Command(string value) {
+            if(!ready || stopping) return;
+            try { child.StandardInput.WriteLine(value); }
+            catch { Stop(); }
+        }
+        void Stop() {
+            if(!Busy || stopping) return;
+            stopping=true; ready=CanMute=Adjustable=false;
+            Restore();
+            deadline=DateTime.UtcNow.AddSeconds(18);
+            try { child.StandardInput.Close(); } catch { }
+        }
+        void Tick() {
+            bool done=child.HasExited;
+            if(done) child.WaitForExit();
+            string line;
+            while(lines.TryDequeue(out line)) {
+                if(line.StartsWith("ERROR ")) error=line.Substring(6);
+                if(line=="ENDING") Stop();
+                if(line=="READY" && !stopping && !done) {
+                    ready=true;
+                    if(quiet) try {
+                        string id=Audio.Playback();
+                        if(!Audio.Mute(id,null)) { Audio.Mute(id,true); output=id; }
+                    } catch(Exception ex) { error=ex.Message; Stop(); }
+                }
+                if(line.StartsWith("LEVEL ") && ready) {
+                    string[] fields=line.Split(' ');
+                    if(fields.Length!=3) continue;
+                    int n;
+                    Adjustable=Int32.TryParse(fields[1],out n);
+                    Level=Adjustable?(n/10.0).ToString("0.0")+" dB":"Fixed";
+                    CanMute=fields[2]=="On" || fields[2]=="Off";
+                    Mute=fields[2]=="On"?"Unmute":"Mute";
+                }
+            }
+            if(!done) {
+                if(!ready && DateTime.UtcNow>deadline) {
+                    error="AirPlay timed out. Check receiver power and network settings.";
+                    if(stopping) { try { child.Kill(); } catch {} } else Stop();
+                }
+                return;
+            }
+            poll.Stop(); Restore();
+            if(child.ExitCode!=0 && error==null) error="AirPlay helper stopped. Check Install-AirPlay.cmd and receiver compatibility.";
+            child.Dispose(); child=null; ready=stopping=CanMute=Adjustable=false; Level="--"; Mute="Mute";
+            if(error!=null) Warn(error);
+        }
+        public void Dispose() {
+            poll.Dispose(); Stop();
+            // Let the helper finish receiver rollback even after the tray exits.
+            if(child!=null) child.WaitForExit(2500);
+        }
+    }
+}
